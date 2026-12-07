@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Telecaller Console</title>
+<style>
+:root{
+  --bg:#f5f6f8;--panel:#fff;--ink:#1b1f24;--muted:#667085;--line:#e4e7ec;
+  --accent:#1f6feb;--accent-ink:#fff;--ok:#12805c;--warn:#b54708;--bad:#c4320a;
+  --agent:#eef4ff;--user:#f2f4f7;--tool:#fafafa;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#0f1115;--panel:#171a21;--ink:#e6e8eb;--muted:#98a2b3;--line:#2a2f3a;
+  --accent:#4c8dff;--accent-ink:#0b0d12;--ok:#3ccb8f;--warn:#f5a524;--bad:#ff6b4a;
+  --agent:#1a2540;--user:#222733;--tool:#141720;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:16px;margin:0}
+header .sub{color:var(--muted);font-size:12px}
+main{display:grid;grid-template-columns:300px 1fr 340px;gap:12px;padding:12px;height:calc(100vh - 53px)}
+@media (max-width:1000px){main{grid-template-columns:1fr;height:auto}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;min-height:0}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+input,select,button{font:inherit}
+input[type=text],input[type=search]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+button{padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:not-allowed}
+#list{overflow:auto;flex:1;margin-top:8px}
+.ret{padding:8px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+.ret:hover{background:var(--bg)}
+.ret.sel{border-color:var(--accent);background:var(--agent)}
+.ret .n{font-weight:600}
+.ret .m{color:var(--muted);font-size:12px}
+.badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-left:4px}
+.badge.call{color:var(--ok);border-color:var(--ok)}
+.badge.skip{color:var(--bad);border-color:var(--bad)}
+#chat{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px}
+.msg{max-width:80%;padding:8px 12px;border-radius:12px;white-space:pre-wrap}
+.msg.agent{background:var(--agent);align-self:flex-start}
+.msg.retailer{background:var(--user);align-self:flex-end}
+.msg.tool{background:var(--tool);border:1px dashed var(--line);font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--muted);align-self:stretch;max-width:100%}
+.msg .who{font-size:11px;color:var(--muted);margin-bottom:2px}
+#status{font-size:12px;color:var(--muted);margin:6px 0}
+.controls{display:flex;gap:8px;align-items:center;margin-top:8px}
+.controls input{flex:1}
+#mic.live{background:var(--bad);border-color:var(--bad);color:#fff}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:4px 2px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+td.r,th.r{text-align:right}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px}
+.kv span:nth-child(odd){color:var(--muted)}
+.ev{font-size:12px;padding:6px;border-left:3px solid var(--warn);background:var(--bg);margin-bottom:6px;border-radius:4px}
+.ok{color:var(--ok);font-weight:600}
+.right{overflow:auto;gap:14px}
+.sec{border-top:1px solid var(--line);padding-top:10px}
+nav.tabs{margin-left:auto;display:flex;gap:6px}
+.tab.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+#records{padding:12px;display:flex;flex-direction:column;gap:12px}
+#records[hidden]{display:none}
+.rowh{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dl{color:var(--accent);font-size:13px}
+.scroll{overflow:auto;max-height:40vh}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+.kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--muted);font-size:12px}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:700px){header{flex-wrap:wrap}nav.tabs{margin-left:0}}
+label.small{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>AI Telecaller Console — General Trade</h1>
+    <div class="sub">Synthetic data · browser call simulator · <span id="asof"></span></div>
+  </div>
+  <nav class="tabs">
+    <button class="tab on" data-view="console">Call console</button>
+    <button class="tab" data-view="records">Orders &amp; tasks</button>
+  </nav>
+</header>
+<section id="records" hidden>
+  <div class="kpis" id="kpis"></div>
+  <div class="card">
+    <div class="rowh"><h2>Confirmed orders — OMS feed</h2><a href="/api/export/orders.csv" class="dl">Download orders.csv</a></div>
+    <div class="scroll"><table id="ordersT"></table></div>
+  </div>
+  <div class="card">
+    <div class="rowh"><h2>CRM tasks — callbacks, complaints, escalations, do-not-call, insights</h2></div>
+    <div class="scroll"><table id="tasksT"></table></div>
+  </div>
+  <div class="card">
+    <div class="rowh"><h2>Call log</h2></div>
+    <div class="scroll"><table id="callsT"></table></div>
+  </div>
+</section>
+<main id="console">
+  <section class="card">
+    <h2>Today's call plan</h2>
+    <input id="q" type="search" placeholder="Search retailer, city, language…">
+    <div id="list"></div>
+  </section>
+
+  <section class="card">
+    <h2 id="callTitle">Select a retailer to call</h2>
+    <div id="chat"></div>
+    <div id="status">Idle.</div>
+    <div class="controls">
+      <button id="start" class="primary" disabled>Call</button>
+      <button id="mic" disabled title="Speak (Chrome)">🎙 Speak</button>
+      <input id="text" type="text" placeholder="…or type what the retailer says, press Enter" disabled>
+      <button id="hang" class="danger" disabled>End</button>
+    </div>
+    <div class="controls">
+      <label class="small"><input type="checkbox" id="handsfree" checked> Hands-free (auto-listen after agent speaks)</label>
+      <label class="small"><input type="checkbox" id="tts" checked> Agent voice</label>
+      <label class="small"><input type="checkbox" id="trace"> Show tool calls</label>
+      <label class="small"><input type="checkbox" id="dnc"> Override DNC (test)</label>
+    </div>
+  </section>
+
+  <section class="card right">
+    <div>
+      <h2>Retailer</h2>
+      <div id="rinfo" class="kv"><span>—</span><span></span></div>
+    </div>
+    <div class="sec">
+      <h2>Live order</h2>
+      <div id="order"><span class="sub">No items yet.</span></div>
+    </div>
+    <div class="sec">
+      <h2>Call events</h2>
+      <div id="events"><span class="sub">None.</span></div>
+    </div>
+    <div class="sec">
+      <h2>Recent orders (OMS feed)</h2>
+      <div id="orders"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let retailers = [], sel = null, call = null, busy = false, rec = null, listening = false;
+const fmt = n => "₹" + Number(n).toLocaleString("en-IN", {maximumFractionDigits: 0});
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+
+async function load() {
+  const p = await api("/api/plan"); $("#asof").textContent = "data as of " + p.as_of;
+  retailers = await api("/api/retailers");
+  retailers.sort((a, b) => (a.decision === "skip") - (b.decision === "skip") || b.priority_score - a.priority_score);
+  renderList(); renderOrders();
+}
+
+function renderList() {
+  const q = $("#q").value.toLowerCase();
+  $("#list").innerHTML = retailers.filter(r => !q || JSON.stringify(r).toLowerCase().includes(q)).map(r => `
+    <div class="ret ${sel?.retailer_id === r.retailer_id ? "sel" : ""}" data-id="${r.retailer_id}">
+      <div class="n">${esc(r.name)} <span class="badge ${r.decision}">${r.decision === "skip" ? "DO NOT CALL" : r.decision}</span></div>
+      <div class="m">${r.retailer_id} · ${esc(r.city)} · ${esc(r.language)}${r.language !== r.speech_language ? " → " + r.speech_language : ""} · ${r.calling_window}</div>
+      <div class="m">${esc(r.reason)}</div>
+    </div>`).join("");
+}
+$("#list").onclick = e => {
+  const el = e.target.closest(".ret"); if (!el || call && !call.ended) return;
+  sel = retailers.find(r => r.retailer_id === el.dataset.id);
+  renderList(); $("#start").disabled = false;
+  $("#callTitle").textContent = `Ready to call ${sel.name}`;
+  $("#rinfo").innerHTML = kv({ID: sel.retailer_id, Shop: sel.name, City: sel.city, Language: sel.language,
+    Outlet: sel.outlet_type, Segment: sel.segment, Distributor: sel.distributor_id, Window: sel.calling_window});
+};
+$("#q").oninput = renderList;
+const kv = o => Object.entries(o).map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("");
+
+function add(role, text, extra) {
+  const d = document.createElement("div"); d.className = "msg " + role;
+  d.innerHTML = `<div class="who">${role === "agent" ? "AI agent" : role === "retailer" ? "Retailer" : "tool"}${extra ? " · " + esc(extra) : ""}</div>${esc(text)}`;
+  if (role === "tool" && !$("#trace").checked) d.style.display = "none";
+  $("#chat").appendChild(d); $("#chat").scrollTop = 1e9;
+}
+$("#trace").onchange = () => document.querySelectorAll(".msg.tool").forEach(d => d.style.display = $("#trace").checked ? "" : "none");
+
+let shownTools = 0;
+function update(state) {
+  call = state;
+  const tools = state.transcript.filter(t => t.role === "tool");
+  tools.slice(shownTools).forEach(t => add("tool", `${t.name}(${JSON.stringify(t.args)})\n→ ${JSON.stringify(t.result).slice(0, 400)}`));
+  shownTools = tools.length;
+  const o = state.order;
+  $("#order").innerHTML = o.lines.length ? `<table><tr><th>Item</th><th class="r">Qty</th><th class="r">Value</th></tr>${
+    o.lines.map(l => `<tr><td>${esc(l.product)}<div class="sub">${l.sku_id} · ${fmt(l.unit_price_inr)}/${esc(l.selling_unit)}</div></td><td class="r">${l.quantity_units}</td><td class="r">${fmt(l.line_value_inr)}</td></tr>`).join("")
+  }<tr><th>Total</th><th></th><th class="r">${fmt(o.order_value_inr)}</th></tr></table>${state.order_id ? `<p class="ok">✔ Confirmed · ${state.order_id}</p>` : `<p class="sub">Draft — not confirmed</p>`}` : `<span class="sub">No items yet.</span>`;
+  $("#events").innerHTML = state.events.length ? state.events.map(e => `<div class="ev"><b>${esc(e.type)}</b> · ${esc(e.id)}<br>${esc(e.when || e.reason || e.details || e.insight || e.note || "")}</div>`).join("") : `<span class="sub">None.</span>`;
+  $("#status").textContent = state.ended ? `Call ended — outcome: ${state.outcome}` : `Live · ${state.language} (${state.locale})${state.identity_verified ? " · identity verified" : ""}`;
+  if (state.ended) endUI();
+}
+
+function endUI() {
+  stopListening(); $("#mic").disabled = $("#text").disabled = $("#hang").disabled = true; $("#start").disabled = false;
+  renderOrders(); load();
+}
+
+async function renderOrders() {
+  const os = await api("/api/records/orders");
+  $("#orders").innerHTML = os.slice(0, 5).map(o => `<div class="ev" style="border-color:var(--ok)"><b>${o.order_id}</b> · ${esc(o.retailer_name)}<br>${o.lines.length} lines · ${fmt(o.order_value_inr)} · ${o.confirmation_status}</div>`).join("") || `<span class="sub">None yet.</span>`;
+}
+
+// ------------------------------------------------------------ speech
+let currentAudio = null, speakToken = 0;
+const ttsUrl = (text, language) => `/api/tts?language=${encodeURIComponent(language)}&text=${encodeURIComponent(text)}`;
+// Split into sentences so the first one starts playing while the rest are still being synthesised.
+const sentences = t => (t.match(/[^.!?।]+[.!?।]*\s*/g) || [t]).map(x => x.trim()).filter(Boolean);
+
+function playUrl(url, token) {
+  return new Promise((res, rej) => {
+    if (token !== speakToken) return res();
+    const a = new Audio(url); currentAudio = a;
+    a.onended = () => res(); a.onerror = () => rej(new Error("audio"));
+    a.play().catch(rej);
+  });
+}
+
+async function speak(text, locale, language) {
+  if (!$("#tts").checked || !text) return;
+  const token = ++speakToken;
+  const parts = sentences(text);
+  // 1) server neural voice, streamed; warm up all sentences in parallel, play in order
+  try {
+    parts.slice(1).forEach(p => fetch(ttsUrl(p, language)).catch(() => {}));  // prefetch the rest (server caches)
+    for (const p of parts) { if (token !== speakToken) return; await playUrl(ttsUrl(p, language), token); }
+    return;
+  } catch (e) { console.warn("server TTS failed, using browser voice", e); }
+  // 2) fallback: browser voice, only if one exists for this language (else it would skip non-English words)
+  if (!window.speechSynthesis) return;
+  const voices = await loadVoices();
+  const v = voices.find(v => v.lang === locale) || voices.find(v => v.lang.replace("_", "-").startsWith(locale.slice(0, 2)));
+  if (!v) { $("#status").textContent = `No ${language} voice in this browser; showing text only.`; return; }
+  await new Promise(res => {
+    const u = new SpeechSynthesisUtterance(text); u.lang = locale; u.voice = v;
+    u.onend = u.onerror = () => res(); speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+}
+
+// "Ji, ek second" if the agent needs more than ~1.2s, like a human would.
+let fillerText = {};
+async function warmFiller(language) {
+  try { const f = await api(`/api/filler?language=${encodeURIComponent(language)}`); fillerText[language] = f.text;
+        fetch(ttsUrl(f.text, language)).catch(() => {}); } catch {}
+}
+
+function loadVoices() {
+  return new Promise(res => {
+    const v = speechSynthesis.getVoices(); if (v.length) return res(v);
+    speechSynthesis.onvoiceschanged = () => res(speechSynthesis.getVoices());
+    setTimeout(() => res(speechSynthesis.getVoices()), 1500);
+  });
+}
+function stopSpeaking() { speakToken++; try { currentAudio && currentAudio.pause(); } catch {} try { speechSynthesis.cancel(); } catch {} }
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function listen() {
+  if (!SR) { $("#status").textContent = "Speech recognition needs Chrome/Edge — type instead."; return; }
+  if (listening || !call || call.ended) return;
+  rec = new SR(); rec.lang = call.locale; rec.interimResults = true; rec.maxAlternatives = 1;
+  let final = "", conf = null;
+  rec.onresult = e => {
+    let interim = "";
+    for (const r of e.results) { if (r.isFinal) { final = r[0].transcript; conf = r[0].confidence; } else interim += r[0].transcript; }
+    $("#text").value = final || interim;
+  };
+  rec.onend = () => { listening = false; $("#mic").classList.remove("live"); if (final.trim()) send(final, conf); };
+  rec.onerror = () => {};
+  rec.start(); listening = true; $("#mic").classList.add("live"); $("#status").textContent = `Listening (${call.locale})…`;
+}
+function stopListening() { try { rec && rec.abort(); } catch {} listening = false; $("#mic").classList.remove("live"); }
+$("#mic").onclick = () => listening ? stopListening() : listen();
+
+// ------------------------------------------------------------ call flow
+async function agentSays(state) {
+  update(state);
+  if (state.reply) { add("agent", state.reply, state.language); $("#status").textContent = "Agent speaking…"; await speak(state.reply, state.locale, state.language); }
+  if (!state.ended && $("#handsfree").checked) listen();
+}
+
+$("#start").onclick = async () => {
+  if (!sel) return;
+  $("#chat").innerHTML = ""; shownTools = 0; $("#start").disabled = true; $("#status").textContent = "Dialling…";
+  try {
+    const s = await api("/api/calls", {retailer_id: sel.retailer_id, override_dnc: $("#dnc").checked});
+    $("#callTitle").textContent = `On call · ${sel.name} · ${s.call_id}`;
+    $("#mic").disabled = $("#text").disabled = $("#hang").disabled = false;
+    warmFiller(s.language);
+    await agentSays(s);
+  } catch (e) { $("#status").textContent = "⚠ " + e.message; $("#start").disabled = false; }
+};
+
+async function send(text, conf) {
+  if (busy || !call || call.ended || !text.trim()) return;
+  busy = true; stopListening(); stopSpeaking(); $("#text").value = ""; add("retailer", text, conf != null ? `conf ${conf.toFixed(2)}` : "");
+  $("#status").textContent = "Agent thinking…";
+  const lang = call.language, t0 = performance.now();
+  let fillerDone = Promise.resolve();
+  const timer = setTimeout(() => { if (fillerText[lang] && $("#tts").checked) fillerDone = playUrl(ttsUrl(fillerText[lang], lang), speakToken).catch(() => {}); }, 1200);
+  try {
+    const state = await api(`/api/calls/${call.call_id}/say`, {text, confidence: conf});
+    clearTimeout(timer); await fillerDone;
+    console.log(`agent reply in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    if (state.language !== lang) warmFiller(state.language);
+    await agentSays(state);
+  }
+  catch (e) { clearTimeout(timer); $("#status").textContent = "⚠ " + e.message; }
+  busy = false;
+}
+$("#text").onkeydown = e => { if (e.key === "Enter") send($("#text").value, null); };
+$("#hang").onclick = async () => { stopSpeaking(); await send("(Retailer hangs up the phone.)"); };
+
+// ------------------------------------------------------------ records view
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === b));
+  const rec = b.dataset.view === "records";
+  $("#records").hidden = !rec; $("#console").style.display = rec ? "none" : "";
+  if (rec) renderRecords();
+});
+const tbl = (rows, cols) => `<tr>${cols.map(c => `<th class="${c[2] || ""}">${c[0]}</th>`).join("")}</tr>` +
+  (rows.length ? rows.map(r => `<tr>${cols.map(c => `<td class="${c[2] || ""}">${c[1](r)}</td>`).join("")}</tr>`).join("")
+               : `<tr><td colspan="${cols.length}" class="sub">Nothing yet.</td></tr>`);
+const t = s => esc((s || "").replace("T", " ").slice(0, 16));
+async function renderRecords() {
+  const [orders, tasks, calls] = await Promise.all(["orders", "tasks", "calls"].map(k => api("/api/records/" + k)));
+  const value = orders.reduce((a, o) => a + o.order_value_inr, 0);
+  const conv = calls.length ? Math.round(100 * calls.filter(c => c.order_id).length / calls.length) : 0;
+  const xs = orders.filter(o => o.cross_sell_accepted).length;
+  $("#kpis").innerHTML = [["Calls", calls.length], ["Orders", orders.length], ["Conversion", conv + "%"],
+    ["Order value", fmt(value)], ["Avg order value", orders.length ? fmt(value / orders.length) : "—"],
+    ["Cross-sell accepted", `${xs}/${orders.length}`], ["Open tasks", tasks.filter(x => x.status === "open").length]]
+    .map(([k, v]) => `<div class="kpi"><b>${v}</b><span>${k}</span></div>`).join("");
+  $("#ordersT").innerHTML = tbl(orders, [["Order", o => `<b>${esc(o.order_id)}</b>`], ["Time", o => t(o.created_at)],
+    ["Retailer", o => `${esc(o.retailer_id)} · ${esc(o.retailer_name)}`], ["Distributor", o => esc(o.distributor_id)],
+    ["Lines", o => o.lines.map(l => `${esc(l.sku_id)} ${esc(l.product)} × ${l.quantity_units}`).join("<br>")],
+    ["Value", o => fmt(o.order_value_inr), "num"], ["Status", o => esc(o.confirmation_status)], ["Language", o => esc(o.language)]]);
+  $("#tasksT").innerHTML = tbl(tasks, [["ID", x => esc(x.id)], ["Type", x => `<b>${esc(x.type)}</b>`], ["Time", x => t(x.created_at)],
+    ["Retailer", x => `${esc(x.retailer_id)} · ${esc(x.retailer_name)}`],
+    ["Details", x => esc(x.when ? `${x.when} — ${x.reason || ""}` : x.details || x.reason || x.insight || x.note || "")],
+    ["Assigned", x => esc(x.assigned_to || "")], ["Status", x => esc(x.status || "")]]);
+  $("#callsT").innerHTML = tbl(calls, [["Call", c => esc(c.call_id)], ["Started", c => t(c.started_at)],
+    ["Retailer", c => esc(c.retailer_id)], ["Channel", c => esc(c.channel)], ["Outcome", c => `<b>${esc(c.outcome)}</b>`],
+    ["Order", c => esc(c.order_id || "—")], ["Language", c => esc(c.language_final)], ["Summary", c => esc(c.summary)]]);
+}
+
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# secrets
+.env
+# local Claude Code settings
+.claude/settings.local.json
+# local environment / caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# generated at runtime (keep the folder)
+outputs/*
+!outputs/.gitkeep
