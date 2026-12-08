@@ -14,9 +14,9 @@ res = []
 sess, t = runner("R003")
 res.append(ok("error" in t.run("set_order_item", {"sku_id": "P001", "quantity_units": 5}), "no order edits before identity verified (CS15)"))
 ctx = t.run("verify_identity", {"confirmed": True})
-res.append(ok("recent_purchases" in ctx, "context returned after verification"))
+res.append(ok("past_purchases" in ctx, "context returned after verification"))
 sess2, t2 = runner("R004"); r = t2.run("verify_identity", {"confirmed": False})
-res.append(ok("recent_purchases" not in r, "wrong person gets no history (CS15)"))
+res.append(ok("past_purchases" not in r, "wrong person gets no history (CS15)"))
 oos = [(k[1]) for k, v in s.stock.items() if k[0] == "D001" and v.available == 0][0]
 r = t.run("set_order_item", {"sku_id": oos, "quantity_units": 2})
 res.append(ok(not r["ok"] and r.get("in_stock_alternatives"), f"out-of-stock {oos} rejected with alternatives (CS03)"))

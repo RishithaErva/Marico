@@ -7,6 +7,7 @@ is verified, no calls to do-not-call retailers) is enforced HERE in code, not in
 from __future__ import annotations
 
 import datetime as dt
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -14,7 +15,7 @@ from typing import Dict, List, Optional
 from . import languages, records
 from .data import DataStore, Retailer
 from .recommender import alternatives, cross_sell, replenishment
-from .understanding import ambiguous_for, is_affirmative, mentions_quantity
+from .understanding import ambiguous_for, is_affirmative, mentions_quantity, sounds_like_complaint
 
 
 @dataclass
@@ -59,40 +60,33 @@ def _fn(name, desc, props=None, required=None):
 
 
 TOOLS = [
-    _fn("verify_identity",
-        "Call once the person on the phone has confirmed (or denied) they are the named retailer / speak for the shop. "
-        "Returns the retailer's purchase history, recommendations and stock ONLY if confirmed=true.",
-        {"confirmed": {"type": "boolean"}, "note": {"type": "string", "description": "who answered, if not the retailer"}},
-        ["confirmed"]),
-    _fn("check_stock", "Check distributor stock, status and price for SKUs. Returns in-stock alternatives for unavailable SKUs.",
-        {"sku_ids": {"type": "array", "items": {"type": "string"}}}, ["sku_ids"]),
-    _fn("set_order_item",
-        "Set the quantity (in selling units: pieces / packs / sachets) of one SKU in the draft order. This REPLACES any "
-        "previous quantity for that SKU. Use quantity 0 to remove it. Only call once SKU and quantity are unambiguous.",
-        {"sku_id": {"type": "string"}, "quantity_units": {"type": "integer"}}, ["sku_id", "quantity_units"]),
-    _fn("get_order_summary",
-        "Get the current draft order with line values and total, to read back to the retailer. Must be called (and the "
-        "result read out in full) after the last change and before confirm_order."),
-    _fn("confirm_order",
-        "Finalise the order. Only after the retailer explicitly said yes to the full read-back summary.",
-        {"retailer_confirmation": {"type": "string", "description": "the retailer's words of confirmation"}},
-        ["retailer_confirmation"]),
-    _fn("schedule_callback", "Record a callback request (busy now, call later, or wants a human to call back).",
-        {"when": {"type": "string", "description": "requested time, as said by the retailer, e.g. 'today after 5 PM'"},
-         "reason": {"type": "string"}, "needs_human": {"type": "boolean"}}, ["when", "reason"]),
-    _fn("log_complaint", "Record a complaint (e.g. wrong quantity in previous order, damaged goods, billing issue).",
+    _fn("verify_identity", "Call when the person confirms or denies being the named retailer. Returns history and "
+        "recommendations only if confirmed=true.",
+        {"confirmed": {"type": "boolean"}, "note": {"type": "string"}}, ["confirmed"]),
+    _fn("check_stock", "Stock and price for SKUs, with in-stock alternatives. Only when the retailer asks about "
+        "availability or price.", {"sku_ids": {"type": "array", "items": {"type": "string"}}}, ["sku_ids"]),
+    _fn("set_order_items", "Add/change ALL items just mentioned in ONE call. quantity_units in selling units REPLACES "
+        "the previous quantity; 0 removes. Each item is validated (stock, SKU, quantity): read each result.",
+        {"items": {"type": "array", "items": {"type": "object", "properties": {
+            "sku_id": {"type": "string"}, "quantity_units": {"type": "integer"}},
+            "required": ["sku_id", "quantity_units"]}}}, ["items"]),
+    _fn("get_order_summary", "Current order lines and total, to read back in full before confirm_order."),
+    _fn("confirm_order", "Place the order, only after a clear yes to the full read-back.",
+        {"retailer_confirmation": {"type": "string"}}, ["retailer_confirmation"]),
+    _fn("schedule_callback", "Record a callback request.",
+        {"when": {"type": "string"}, "reason": {"type": "string"}, "needs_human": {"type": "boolean"}},
+        ["when", "reason"]),
+    _fn("log_complaint", "Record a complaint about a previous order or service.",
         {"details": {"type": "string"}, "category": {"type": "string", "enum": [
             "wrong_quantity", "wrong_product", "damaged", "delivery_delay", "billing", "other"]}},
         ["details", "category"]),
-    _fn("escalate_to_human", "Hand over to a human sales representative / supervisor.",
+    _fn("escalate_to_human", "Hand over to a human sales representative.",
         {"reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["normal", "high"]}}, ["reason"]),
-    _fn("mark_do_not_call", "Retailer asked not to be called again. Records the do-not-call preference.",
-        {"reason": {"type": "string"}}, ["reason"]),
-    _fn("log_market_insight", "Record useful market intelligence (competitor promotion, demand trend, new product ask).",
-        {"insight": {"type": "string"}}, ["insight"]),
-    _fn("switch_language", "Switch the spoken language when the retailer switches or asks for another language.",
+    _fn("mark_do_not_call", "Retailer asked not to be called again.", {"reason": {"type": "string"}}, ["reason"]),
+    _fn("log_market_insight", "Record market intelligence.", {"insight": {"type": "string"}}, ["insight"]),
+    _fn("switch_language", "Change the spoken language.",
         {"language": {"type": "string", "enum": list(languages.LANGUAGES)}}, ["language"]),
-    _fn("end_call", "End the call after saying goodbye.",
+    _fn("end_call", "End the call (with your goodbye).",
         {"outcome": {"type": "string", "enum": ["order_placed", "no_order", "callback_scheduled", "escalated",
                                                  "wrong_person", "do_not_call", "complaint_logged"]},
          "summary": {"type": "string"}}, ["outcome", "summary"]),
@@ -126,18 +120,16 @@ class ToolRunner:
         recs = replenishment(self.store, r)
         xs = cross_sell(self.store, r, exclude={x.sku_id for x in recs})
         self.s.cross_sell_offered = xs.sku_id if xs else None
-        return {
-            "retailer": {"id": r.retailer_id, "shop": r.name, "city": r.city, "outlet_type": r.outlet_type,
-                         "segment": r.segment, "distributor_id": r.distributor_id,
-                         "purchase_cycle_days": r.purchase_frequency_days,
-                         "typical_order_value_inr": r.typical_order_value, "preferred_brands": r.preferred_brands},
-            "recent_purchases": [{"sku_id": h.sku_id, "product": self.store.products[h.sku_id].label,
-                                  "last_qty": h.last_qty, "previous_qty": h.prev_qty,
-                                  "avg_monthly_qty": h.avg_monthly_qty, "last_order_date": h.order_date.isoformat(),
-                                  "days_since": h.days_since} for h in hist],
-            "replenishment_recommendations": [x.to_dict() for x in recs],
-            "cross_sell_recommendation": xs.to_dict() if xs else None,
-            "stock_note": "Recommended quantities are already capped at distributor stock.",
+        P = self.store.products
+        return {  # compact on purpose: this stays in the conversation for the rest of the call
+            "shop": {"cycle_days": r.purchase_frequency_days, "typical_order_rs": r.typical_order_value,
+                     "preferred_brands": r.preferred_brands},
+            "past_purchases": [f"{h.sku_id} {P[h.sku_id].label}: bought {h.last_qty} last time, {h.days_since} days "
+                               f"ago, ~{h.avg_monthly_qty}/month" for h in hist],
+            "suggest_today": [{"sku_id": x.sku_id, "product": x.label, "suggested_qty_today": x.suggested_qty,
+                               "in_stock": x.available_stock, "why": x.reason} for x in recs],
+            "cross_sell": ({"sku_id": xs.sku_id, "product": xs.label, "suggested_qty_today": xs.suggested_qty,
+                            "why": xs.reason} if xs else None),
         }
 
     def t_verify_identity(self, confirmed: bool, note: str = "") -> dict:
@@ -201,11 +193,16 @@ class ToolRunner:
             return {"ok": False, "error": f"Minimum order is {p.moq} units."}
         # Guardrails on what the retailer actually said (not what the model thinks they said).
         recent = self._retailer_said(2)
-        if self.s.transcript and not mentions_quantity(recent) and not is_affirmative(self._retailer_said(1)) \
+        agent_lines = [t["text"] for t in self.s.transcript if t["role"] == "agent"]
+        proposed = bool(agent_lines) and bool(re.search(r"\d", agent_lines[-1]))  # agent's last line suggested quantities
+        accepted = proposed and is_affirmative(self._retailer_said(1))
+        if self.s.transcript and not mentions_quantity(recent) and not accepted \
                 and self.s.order.get(p.sku_id) != qty:
             return {"ok": False, "error": "The retailer has not stated a quantity (e.g. 'thoda zyada', 'a few more'). "
                     "NOT added. Ask them for the exact number of pieces/packs."}
-        options = ambiguous_for(self._retailer_said(1), p.sku_id, self.store.products)
+        # A short reference ("Saffola Gold 13 hi") is not ambiguous if the agent just named this exact product.
+        just_named = bool(agent_lines) and p.label.lower() in agent_lines[-1].lower()
+        options = [] if just_named else ambiguous_for(self._retailer_said(1), p.sku_id, self.store.products)
         if options:
             hist = {h.sku_id for h in self.store.history.get(self.s.retailer.retailer_id, [])}
             usual = [o for o in options if o in hist]
@@ -223,6 +220,34 @@ class ToolRunner:
         if xs and xs not in self.s.order and not self.s.cross_sell_nudged:
             out["next_step"] = (f"When they finish their own items, offer the cross-sell "
                                 f"{self.store.products[xs].label} once, before reading the order back.")
+        return out
+
+    def t_set_order_items(self, items) -> dict:
+        """Batch version used by the LLM: one tool round for a whole multi-item order."""
+        if (e := self._need_identity()):
+            return e
+        last = self._retailer_said(1)
+        if self.s.transcript and "[low speech-recognition confidence]" in last:
+            return {"ok": False, "error": "Speech recognition was unsure what the retailer said. NOTHING was changed. "
+                    "Ask them to repeat the product and quantity (or repeat back what you understood and ask "
+                    "yes/no). Do not answer for them; wait for their reply."}
+        if self.s.transcript and sounds_like_complaint(last) and not any(e["type"] == "complaint" for e in self.s.events):
+            return {"ok": False, "error": "The retailer is complaining about a PREVIOUS order, not ordering now. "
+                    "NOTHING was changed. Apologise, call log_complaint with the details, give the ticket id, "
+                    "then gently ask if they want to order anything today."}
+        if isinstance(items, dict):
+            items = [items]
+        results = []
+        for it in items or []:
+            r = self.t_set_order_item(it.get("sku_id", ""), it.get("quantity_units"))
+            r.pop("order", None)
+            results.append({"sku_id": it.get("sku_id"), **r})
+        out = {"results": results, "order": self._lines()}
+        hints = [r.pop("next_step") for r in results if "next_step" in r]
+        if hints:
+            out["next_step"] = hints[-1]
+        if any(not r.get("ok") for r in results):
+            out["note"] = "Some items were NOT added (see results). Tell the retailer about those, and ask what they want."
         return out
 
     def _lines(self) -> dict:
@@ -251,7 +276,7 @@ class ToolRunner:
                         "do_this_now": f"Offer the one cross-sell in ONE short sentence and ask if they want it: "
                                        f"{p.label}, suggested {xs_rec.suggested_qty if xs_rec else 2} units. "
                                        f"Reason you may give: {xs_rec.reason if xs_rec else ''}",
-                        "after": "If they accept, set_order_item; if they decline, accept gracefully. Then call "
+                        "after": "If they accept, set_order_items; if they decline, accept gracefully. Then call "
                                  "get_order_summary again and read back."}
         self.s.readback_version = self.s.order_version
         return {"ok": True, **self._lines(),
@@ -290,7 +315,8 @@ class ToolRunner:
         }
         records.append("orders", record)
         self.s.confirmed_order_id = order_id
-        return {"ok": True, "order_id": order_id, "order_value_inr": lines["order_value_inr"]}
+        return {"ok": True, "order_id": order_id, "order_value_inr": lines["order_value_inr"],
+                "next_step": "Thank them, say the total, and call end_call(outcome='order_placed') in this same turn."}
 
     # -- exceptions / CRM tasks ----------------------------------------------------------------
     def t_schedule_callback(self, when: str, reason: str, needs_human: bool = False) -> dict:

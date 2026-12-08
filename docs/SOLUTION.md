@@ -25,9 +25,9 @@ quantities, billing-price totals, read-back before confirmation, explicit confir
 before identity is verified, and do-not-call. The model can phrase things well or badly, but it
 cannot place an order the business rules don't allow.
 
-**Tested against the workbook's call scenarios:** 17 of the 19 `Call_Scenarios` are automated as
-scripted conversations against the live agent, and all 17 have passed. Thirteen offline rule tests
-cover the hard limits without any AI model involved.
+**Tested against the workbook's call scenarios:** all 19 `Call_Scenarios` (CS01–CS19) are automated
+as scripted conversations against the live agent (`scripts/run_scenarios.py`), and all 19 pass.
+Thirteen offline rule tests cover the hard limits without any AI model involved.
 
 ---
 
@@ -67,7 +67,7 @@ cover the hard limits without any AI model involved.
 | Voice channel | Browser call simulator (FastAPI web app); Twilio phone calls (webhooks written, need a trial account) | Reliable live demo; consent-based real calls on verified numbers only | Indian telephony provider with DLT-registered caller ID, SIP trunking, call recording |
 | Speech-to-text | Chrome Web Speech API (browser); Twilio speech recognition (phone), both with Indian locales | Free, supports hi-IN, ta-IN, te-IN and others | Streaming STT tuned for Indian languages and code-mixed speech, with a custom vocabulary of brand and SKU names |
 | Text-to-speech | Microsoft neural voices via `edge-tts`, streamed sentence by sentence; Google voices on Twilio | Natural Hindi and regional voices regardless of the viewer's browser | Licensed neural TTS with a consistent brand voice per language |
-| Language model | Gemini Flash-Lite family (free tier) with automatic failover across models and providers (Groq / OpenAI if keys are present) | Fast enough for conversation; tool calling; zero cost for the prototype | Contracted enterprise LLM with an SLA, prompt caching, and a smaller fine-tuned model for routine turns |
+| Language model | Groq (`gpt-oss-120b`, about 0.5–1 s per request) as primary, Gemini Flash-Lite as backup, with automatic failover across models and providers mid-call | Fast enough for conversation; reliable tool calling; zero cost for the prototype | Contracted enterprise LLM with an SLA, prompt caching, and a smaller fine-tuned model for routine turns |
 | Conversation logic | System prompt + 12 tools + code guardrails | Keeps the model honest; every action is auditable | Same pattern, plus evaluation harness and A/B testing of prompts |
 | Recommendation engine | Deterministic rules in `app/recommender.py` | Explainable, testable, consistent | Rules + demand forecasting model per outlet-SKU |
 | Data integration | Excel workbook loaded in memory; stock allocated on order | Matches the brief | APIs to DMS (distributor stock), OMS (orders), CRM (tasks), consent / DND registry |
@@ -80,15 +80,19 @@ cover the hard limits without any AI model involved.
 | Order more than distributor stock | `set_order_item` rejects it and returns the available quantity; stock is re-checked and allocated again when the order is confirmed |
 | Out-of-stock item ordered | Rejected, with up to two in-stock alternatives (same product in another pack first) |
 | Invented or wrong SKU | Only catalogue SKU_IDs are accepted |
-| Agent guesses a quantity ("thoda zyada") | A quantity is rejected unless the retailer said a number, "same as last time", or accepted the agent's suggestion |
+| Agent guesses a quantity ("thoda zyada") | A quantity is rejected unless the retailer said a number, "same as last time", or said yes right after the agent proposed specific quantities |
+| Slow multi-item orders | The whole order is validated in one tool call (`set_order_items`), each line checked separately, so a 5-item order costs one round-trip, not five |
 | Agent guesses a product ("Parachute small bottle") | If the retailer's words match several SKUs, the line is rejected and the options are returned for the agent to ask about |
+| A complaint about a past delivery ("12 ki jagah sirf 8 bheje") is mistaken for a new order | Complaint wording is detected in code: order changes are blocked and the agent is directed to log the complaint first |
+| Unclear speech turned into an order | When speech recognition is unsure, order changes are blocked until the retailer repeats or confirms |
 | Order confirmed without the retailer agreeing | `confirm_order` reads the retailer's actual last words and requires a clear yes |
 | Order changed after the read-back | Confirmation is blocked until the full order is read back again |
 | Private data given to the wrong person | Purchase history is only released after `verify_identity(confirmed=true)` |
 | Calling a do-not-call retailer | The server refuses to start the call |
 | Agent says it did something it didn't | After each turn, a check compares claims ("I've logged your complaint") with the tools actually called and makes the model do it |
 | Invented discounts or selling points | No discount tool exists; cross-sell reasons are generated from data and passed to the model |
-| AI provider overloaded or out of quota | Automatic failover across models and providers; a short spoken "ji, ek second" covers the wait |
+| Reply in the wrong script (Hindi in Roman letters, Bengali letters in a Telugu reply) | Detected in code and rewritten before it is spoken, since the voice would mispronounce it |
+| AI provider overloaded or out of quota | Automatic failover across models and providers; a short spoken "ji, ek second" covers the wait; hang-up always works without the AI |
 
 ### 2.4 Roadmap to 5 lakh outlets called in a day
 
@@ -111,7 +115,8 @@ in the data: 40% of retailers prefer 17:00–19:00, 29% 12:00–14:00, 19% 15:00
    server memory, so any worker can serve any turn and capacity scales horizontally.
 2. **Streaming voice pipeline** (telephony media streams → streaming STT → LLM token streaming →
    streaming TTS). This brings the gap between the retailer finishing and the agent speaking from
-   the prototype's 3–4 seconds to under 1 second, and supports barge-in (the retailer interrupting).
+   the prototype's 1–3 seconds (longer when free tiers are congested) to under 1 second, and
+   supports barge-in (the retailer interrupting).
 3. **A dialler and scheduler** that turns the daily call plan into dial attempts within each
    retailer's window, respects regulatory calling hours and DND status, retries unanswered calls,
    and **flattens the evening peak** by moving flexible retailers into quieter windows.
@@ -278,5 +283,7 @@ Numbers marked *assumption* must be confirmed in a controlled pilot (see 4.2). N
   Hindi and offers English. Production needs a vendor that supports both.
 - Confirmed orders reduce the in-memory stock snapshot to simulate allocation; restarting the
   prototype resets it to the workbook values.
-- The prototype uses free AI tiers, which have daily quotas and occasional overload. Production
-  would use contracted capacity (section 2.4).
+- The prototype uses free AI tiers, which have daily and per-minute quotas and occasional overload
+  (observed during testing: Gemini returned "overloaded" for all models for periods of time; Groq
+  allows about 8,000 tokens per minute per model). Production would use contracted capacity
+  (section 2.4).

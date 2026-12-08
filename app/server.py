@@ -109,11 +109,25 @@ class SayReq(BaseModel):
     confidence: Optional[float] = None
 
 
+AI_DOWN = ("The AI service is unavailable right now (free-tier quota used up or provider overloaded). "
+           "Add a GROQ_API_KEY to .env as a backup and restart, or try again later.")
+
+
+def _ai_error(e: Exception) -> HTTPException:
+    logging.getLogger("server").error("LLM failure: %s", str(e)[:300])
+    quota = "quota" in str(e).lower() or "429" in str(e)
+    return HTTPException(503, AI_DOWN if quota else f"AI service error: {str(e)[:200]}")
+
+
 @app.post("/api/calls")
 def start_call(req: StartReq):
     a = new_session(req.retailer_id, "web", req.override_dnc)
     with _locks[a.s.call_id]:
-        text = a.start()
+        try:
+            text = a.start()
+        except Exception as e:  # noqa: BLE001  (provider errors must not crash the call UI)
+            SESSIONS.pop(a.s.call_id, None)
+            raise _ai_error(e)
     return {"reply": text, **session_state(a)}
 
 
@@ -121,8 +135,28 @@ def start_call(req: StartReq):
 def say(call_id: str, req: SayReq):
     a = get_agent(call_id)
     with _locks[call_id]:
-        text = a.reply(req.text, req.confidence)
+        n_msgs, n_tr = len(a.s.messages), len(a.s.transcript)
+        try:
+            text = a.reply(req.text, req.confidence)
+        except Exception as e:  # noqa: BLE001
+            # roll back this turn so the retailer can simply repeat it once the AI is back
+            del a.s.messages[n_msgs:]
+            del a.s.transcript[n_tr:]
+            raise _ai_error(e)
     return {"reply": text, **session_state(a)}
+
+
+@app.post("/api/calls/{call_id}/end")
+def end_call(call_id: str):
+    """Hang up. Works without the AI, so a call can always be closed."""
+    a = get_agent(call_id)
+    with _locks[call_id]:
+        if not a.s.ended:
+            a.s.transcript.append({"role": "retailer", "text": "(hung up)"})
+            outcome = "order_placed" if a.s.confirmed_order_id else "no_order"
+            note = "" if a.s.confirmed_order_id or not a.s.order else " Draft order was NOT confirmed, so no order was created."
+            a.tools.run("end_call", {"outcome": outcome, "summary": "Call ended by hang-up." + note})
+    return {"reply": "", **session_state(a)}
 
 
 @app.get("/api/calls/{call_id}")

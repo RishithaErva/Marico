@@ -15,7 +15,7 @@ All data comes from the synthetic workbook `Marico_Synthetic_Data.xlsx`.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install fastapi "uvicorn[standard]" openai openpyxl python-dotenv twilio python-multipart
-cp .env.example .env          # add a free Gemini key: https://aistudio.google.com/apikey
+cp .env.example .env          # add free keys: Groq (https://console.groq.com/keys) and/or Gemini (https://aistudio.google.com/apikey)
 .venv/bin/uvicorn app.server:app --port 8000
 ```
 

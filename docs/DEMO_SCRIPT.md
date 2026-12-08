@@ -13,8 +13,10 @@ type them; typing is the safe fallback if the room is noisy.
 4. Do one 20-second warm-up call to R003 and hang up (warms the AI and voice caches).
 5. Optional: clear old records so the Orders & tasks tab only shows demo calls:
    `mkdir -p outputs/old && mv outputs/*.jsonl outputs/*.csv outputs/old/ 2>/dev/null`
-6. Have a backup: if Gemini is overloaded, the app fails over automatically to the next model
-   (and to Groq if `GROQ_API_KEY` is set). If speech misbehaves, untick hands-free and type.
+6. Check `.env` has `LLM_PROVIDER=groq` and both `GROQ_API_KEY` and `GEMINI_API_KEY`: if one
+   provider is overloaded, the app switches to the other mid-call by itself. If speech misbehaves,
+   untick hands-free and type.
+7. Avoid running the automated test suite on demo day: it uses up free-tier quota.
 
 ## 2. Core demo (about 3 minutes)
 
@@ -88,4 +90,6 @@ Run each as a fresh call to **R003** unless noted. Say the first line after the 
 | Agent is slow / "Agent thinking..." for long | Free-tier overload; it fails over by itself. Keep talking about the design while it answers. |
 | Mic doesn't pick up Hindi | Untick hands-free and type the line; the agent's logic is identical. |
 | No voice | Untick and re-tick **Agent voice**; or say "the transcript is the same output the voice reads". |
-| Error banner on Call | Check the terminal: usually an API quota message. Switch `LLM_PROVIDER=groq` in `.env` and restart. |
+| Error banner on Call | Both free AI tiers are briefly busy. Wait 20–30 seconds and press Enter to resend; the call stays open, and **End** always works. |
+| Mic cuts you off mid-sentence | Set "Wait after I stop talking" to 3 s, or tap 🎙 when you finish. |
+| Long order feels slow | It is processed in one step; mostly free-tier congestion. Keep talking about the design while it answers. |

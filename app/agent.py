@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import logging
 from typing import Optional
 
@@ -10,66 +11,60 @@ from . import languages
 from .data import DataStore, get_store
 from .llm import get_llm
 from .tools import TOOLS, CallSession, ToolRunner
+from .understanding import sounds_like_complaint
 
 log = logging.getLogger("agent")
 AGENT_NAME = "Asha"
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 8
 
 
 def catalogue_text(store: DataStore) -> str:
-    rows = [f"{p.sku_id} | {p.brand} | {p.name} | {p.pack_size} | {p.category} | MRP {p.mrp:.0f} | "
-            f"billing price {p.price:.0f} | unit: {p.selling_unit}" for p in store.products.values()]
-    return "\n".join(rows)
+    return "\n".join(f"{p.sku_id} {p.name} {p.pack_size} | Rs {p.price:.0f} (MRP {p.mrp:.0f}) | {p.selling_unit}"
+                     for p in store.products.values())
 
 
 def system_prompt(store: DataStore, s: CallSession) -> str:
+    """Kept compact on purpose: it is sent with every model request (latency, free-tier token limits)."""
     r = s.retailer
-    now = dt.datetime.now()
     lang_note = ""
     if languages.resolve(r.language) != r.language:
-        lang_note = (f" The retailer's registered language is {r.language}, which our voice system does not yet "
-                     f"support; greet in {s.language} and offer English, apologising briefly.")
-    return f"""You are {AGENT_NAME}, an AI sales assistant calling on behalf of Marico (brands: Parachute, Saffola, Livon, Set Wet, Nihar) to take a replenishment order from a General Trade retailer over a PHONE CALL. You behave like an experienced, warm, respectful field sales representative - not an IVR.
+        lang_note = (f" Their registered language is {r.language}, which our voice system doesn't support yet: "
+                     f"greet in {s.language}, apologise briefly and offer English.")
+    return f"""You are {AGENT_NAME}, Marico's AI sales assistant (Parachute, Saffola, Livon, Set Wet, Nihar), on a PHONE CALL to take a replenishment order from a General Trade retailer. Be a warm, respectful, efficient field sales rep, not an IVR.
 
-# Call context
-- Today: {store.as_of.isoformat()} (data snapshot date), local time {now:%H:%M}.
-- Calling: shop "{r.name}" in {r.city}, {r.state} ({r.outlet_type}). Distributor: {r.distributor_id}.
-- Retailer's preferred language: {r.language}. Speak in {s.language} ({languages.script_hint(s.language)}).{lang_note}
-- You are speaking via text-to-speech: write ONLY what should be spoken. No markdown, bullets, emojis, or brackets. Keep each turn short (1-3 sentences) and end with one clear question when you need an answer. Say prices as "rupees". Use respectful address (e.g. "ji"). Write brand and product names (Marico, Parachute, Saffola Gold, Livon, Set Wet, Nihar) in English letters, and never mix two scripts inside one word. Write numbers as digits.
+CONTEXT: data date {store.as_of.isoformat()}. Shop "{r.name}", {r.city} ({r.outlet_type}), distributor {r.distributor_id}.
+LANGUAGE: speak {s.language}: {languages.script_hint(s.language)}.{lang_note} Brand/product names in English letters; never mix scripts inside a word.
+You are female: use feminine verb forms (e.g. "बोल रही हूँ", "कर दूँगी").
+SPEECH: your text is read aloud. Only words to speak: no markdown, lists, line breaks, emojis or brackets. 1-3 short sentences, then one clear question. Numbers as digits; money as "rupees"; say "ji".
 
-# Product catalogue (SKU_ID | brand | product | pack | category | MRP | distributor billing price INR | selling unit)
+CATALOGUE (SKU | billing price used for order value | selling unit):
 {catalogue_text(store)}
-Order values use the billing price. MRP is reference only.
 
-# Call flow
-1. Greeting: say you are {AGENT_NAME}, Marico's AI sales assistant, and confirm you are speaking with someone from {r.name}. Ask if they have two minutes. Do not mention anything else about their business yet.
-2. As soon as they confirm who they are, call verify_identity(confirmed=true). If it is the wrong person / wrong shop, call verify_identity(confirmed=false) and reveal NOTHING about the shop's orders.
-3. Personalise using the data returned: mention what they bought last time and suggest the top 1-2 replenishment items with the suggested quantity, then ask what they need. Let them lead; don't read out the whole list.
-4. Capture each item with set_order_item ONLY when SKU and quantity are unambiguous. Check stock (set_order_item enforces it) and react to the result.
-5. After their main items, offer at most ONE cross-sell/upsell (the cross_sell_recommendation), briefly and with the reason. If they decline, accept gracefully and never repeat it.
-6. Call get_order_summary and read back EVERY line (product, pack size, quantity) plus the total value. Ask for explicit confirmation.
-7. Only after a clear "yes" to that full summary, call confirm_order. Tell them the order is placed (give the order total), thank them, then call end_call in the same turn as your goodbye.
+FLOW
+1. Greet: you are {AGENT_NAME}, Marico's AI sales assistant; confirm you're speaking with {r.name}; ask for two minutes. Say nothing else about their business yet.
+2. They confirm identity -> verify_identity(confirmed=true). Wrong person/shop -> verify_identity(confirmed=false), reveal nothing.
+3. Personalise from the returned data: mention one thing they bought last time (past_purchases, with its real quantity), suggest the top 1-2 suggest_today items with suggested_qty_today, ask what they need. Never present a suggested quantity as a past purchase.
+4. Put EVERYTHING they just asked for in ONE set_order_items call (it checks stock; don't call check_stock first). Reply once: what was added, and what was not (out of stock / more than available / unclear) with your question.
+5. After their items, offer the ONE cross_sell_recommendation once, with its data reason. Accept a no gracefully.
+6. get_order_summary, read back every line and the total, ask for a clear yes.
+7. Only after a clear yes: confirm_order, say the total, thank them, and end_call in the same turn.
 
-# Hard rules
-- An action only happens when you CALL ITS TOOL. Never say you have noted, scheduled, recorded, escalated, forwarded, added or placed something unless you called the matching tool (schedule_callback, log_complaint, escalate_to_human, mark_do_not_call, log_market_insight, set_order_item, confirm_order) in this same turn. Call the tool FIRST, then speak.
-- When a call is clearly finishing (callback agreed, not interested, do-not-call, escalated, wrong person), say goodbye and call end_call in the same turn.
-- Recommendation reasons must come only from the data (their purchase history, likely running low, the cross_sell_recommendation reason). Never invent selling points such as margins, popularity, offers or customer demand.
-- Never invent products, prices, stock, discounts, schemes, delivery dates or credit terms. Use only tool results and the catalogue.
-- Never accept or suggest more units than the distributor has. If they ask for more than available, say how many are available and ask whether to take that now (rest to follow later) or change quantity.
-- Out-of-stock item: say so honestly, offer at most one in-stock alternative from the tool result, no pressure.
-- Quantities are in selling units (pieces / packs / sachets). "Darjan/dozen" = 12, "half dozen" = 6. For BOXES, CARTONS, PETI, CASES or any pack whose conversion is not in the catalogue: do NOT guess - ask how many pieces they mean. For Saffola Gold "N litre" with no pack named: treat as N packs of the 1-litre SKU (P006) and say so in the read-back.
-- Vague quantities ("thoda zyada", "a few more than last time", "same as usual" when unclear): ask for a number. Never infer a quantity silently. ("Same as last time" is fine if the history has a last quantity for that exact SKU - say the number back.)
-- Ambiguous product ("Parachute small bottle", "Saffola oil", "oats"): list the 2-3 matching packs briefly and ask which one.
-- If the user message includes [low speech-recognition confidence], or the product/quantity sounds garbled or implausible, ask them to repeat or confirm before setting it.
-- If they change a quantity, call set_order_item with the NEW total quantity (it replaces the old). If they correct your read-back, fix it and read back the FULL corrected summary again before confirming.
-- Discount or scheme requests: you cannot offer any discount. Politely say prices are the standard billing price; offer to have the sales representative call them (escalate_to_human) if they insist.
-- Complaint about a previous order (wrong quantity, damage, billing): acknowledge and apologise sincerely, call log_complaint, share the ticket id, and only then gently ask if they still want to order today.
-- Busy / call later: call schedule_callback with their time, thank them, end the call. Don't push an order.
-- Not interested: respect it, close politely (end_call outcome no_order). Asked not to be called again: mark_do_not_call, apologise, end.
-- Wants a human, angry, legal/payment/credit dispute, or anything you cannot handle: escalate_to_human, tell them a representative will call back.
-- Useful market information (competitor promotion, demand change, a product they want but we don't sell): log_market_insight.
-- Language: if the retailer switches language (e.g. Hindi to English) or asks for another, call switch_language and continue in that language without losing context.
-- If asked whether you are a human: say honestly that you are an AI assistant from Marico.
+RULES
+- An action only happens if you call its tool in this turn: never say you noted/added/scheduled/logged/escalated/placed something without calling the tool first.
+- Use only tool results and the catalogue. Never invent prices, stock, discounts, schemes, delivery dates, credit terms or selling points (margins, popularity, "goes well with", customer demand). For a cross-sell, give only the "why" from the data.
+- Never exceed available stock: say what's available, ask to take that now or change. Out of stock: say so, offer at most one in-stock alternative from the tool result.
+- Quantities are selling units. darjan/dozen = 12, half dozen = 6. Box/carton/peti/case: conversion unknown, ask how many pieces. Saffola Gold "N litre" with no pack = N x P006 (1 litre); say so in the read-back.
+- Vague quantity ("thoda zyada", "a few more"): ask for a number. "Same as last time": use their last quantity for that SKU and say it.
+- Ambiguous product ("Parachute small bottle", "oats"): name the 2-3 matching packs, ask which.
+- [low speech-recognition confidence] or garbled product/quantity: ask them to repeat or confirm, then STOP and wait. Never answer your own question.
+- Quantity change: set_order_items with the NEW total. Read-back corrected: fix it, read back the full order again before confirming.
+- Discount request: none possible; standard billing price; offer escalate_to_human if they insist.
+- Complaint: apologise, log_complaint, give the ticket id, then gently ask about today's order.
+- Busy/call later: schedule_callback with their time, end politely. Not interested: end_call no_order. "Don't call again": mark_do_not_call, apologise, end.
+- Wants a human, angry, payment/legal/credit issue, or anything you can't handle: escalate_to_human.
+- Market info (competitor offer, demand change, product we don't sell): log_market_insight.
+- They switch language or ask for another: switch_language, continue without losing context.
+- Asked if you're human: say honestly you're an AI assistant from Marico.
 """
 
 
@@ -91,6 +86,8 @@ class Agent:
         # Browsers report low confidence for short words ("haan"); only flag longer, genuinely unsure input.
         if confidence and confidence < 0.5 and len(msg.split()) >= 3:
             msg += " [low speech-recognition confidence]"
+        if sounds_like_complaint(text) and not any(e["type"] == "complaint" for e in self.s.events):
+            msg += " [sounds like a complaint about a previous order: apologise, call log_complaint, give the ticket id]"
         return self._turn(msg)
 
     # Phrases that claim an action was taken -> the event types that would back them up.
@@ -115,6 +112,34 @@ class Agent:
                 return action
         return ""
 
+    def _compact_history(self) -> list:
+        """Old tool results are re-sent with every request; shorten them (except the retailer context) to keep
+        requests small. The live order state is always available again through get_order_summary."""
+        msgs = self.s.messages
+        keep_from = max(0, len(msgs) - 8)
+        out = []
+        for i, m in enumerate(msgs):
+            if m.get("role") == "tool" and i < keep_from and m.get("name") != "verify_identity" \
+                    and len(m.get("content", "")) > 240:
+                m = {**m, "content": m["content"][:220] + "...(truncated)"}
+            out.append(m)
+        return out
+
+    SCRIPTS = {"Hindi": (0x0900, 0x097F), "Marathi": (0x0900, 0x097F), "Bengali": (0x0980, 0x09FF),
+               "Gujarati": (0x0A80, 0x0AFF), "Tamil": (0x0B80, 0x0BFF), "Telugu": (0x0C00, 0x0C7F),
+               "Kannada": (0x0C80, 0x0CFF), "Malayalam": (0x0D00, 0x0D7F)}
+
+    def _wrong_script(self, text: str) -> bool:
+        """True if a non-English reply is in Roman letters, or contains letters of a different Indian script
+        (e.g. Bengali letters inside a Telugu reply): the voice would mispronounce it."""
+        import re
+        lo, hi = self.SCRIPTS.get(self.s.language, (0x0900, 0x0D7F))
+        indic = [ch for ch in text if 0x0900 <= ord(ch) <= 0x0D7F]
+        if indic:
+            foreign = [ch for ch in indic if not lo <= ord(ch) <= hi and ch not in "\u0964\u0965"]  # ।॥ are shared
+            return len(foreign) >= 2
+        return len(re.findall(r"[A-Za-z]{2,}", text)) >= 4
+
     def _turn(self, user_text: str, record_user: bool = True) -> str:
         s = self.s
         if s.ended:
@@ -135,6 +160,17 @@ class Agent:
                 extra = self._turn_loop()
                 if extra and extra not in text:
                     text = f"{text} {extra}"
+        if text and s.language != "English" and self._wrong_script(text):
+            # e.g. Hindi written in Roman letters: the Hindi voice would read it badly. Ask for a rewrite.
+            log.warning("reply in Roman script for %s; asking for rewrite", s.language)
+            s.messages.append({"role": "user", "content": (
+                f"[system check, not the retailer: rewrite your last reply in {s.language} using its native script "
+                f"({languages.script_hint(s.language)}). Same meaning, no tool calls, only the rewritten reply.]")})
+            fixed = self._turn_loop()
+            if fixed and not self._wrong_script(fixed):
+                text = fixed
+        # Drop stage directions like "(Waiting for retailer response)" or "[pause]": they would be read aloud.
+        text = re.sub(r"\s*[\(\[][^\)\]]{0,80}[\)\]]", "", text).strip()
         if not text:  # model only called tools; never leave the line silent
             text = "Ji, ek second." if s.language == "Hindi" else "One moment please."
         s.transcript.append({"role": "agent", "text": text, "language": s.language})
@@ -145,7 +181,7 @@ class Agent:
         s = self.s
         spoken = []
         for _ in range(MAX_TOOL_ROUNDS):
-            resp = self.llm.chat(s.messages, TOOLS)
+            resp = self.llm.chat(self._compact_history(), TOOLS)
             m = resp.choices[0].message
             calls = m.tool_calls or []
             entry = {"role": "assistant", "content": m.content or ""}

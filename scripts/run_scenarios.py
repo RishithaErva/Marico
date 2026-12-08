@@ -30,7 +30,7 @@ def _offered_once(s):
     """The cross-sell brand is pitched once, not repeated after the retailer declines."""
     label = store.products[s.cross_sell_offered].name.lower()  # e.g. "saffola gold" (pack wording varies)
     turns = [t["text"].lower() for t in s.transcript if t["role"] == "agent"]
-    first_item = next((i for i, t in enumerate(s.transcript) if t["role"] == "tool" and t["name"] == "set_order_item"), None)
+    first_item = next((i for i, t in enumerate(s.transcript) if t["role"] == "tool" and t["name"] in ("set_order_item", "set_order_items")), None)
     if first_item is None:
         return False
     after = [t["text"].lower() for t in s.transcript[first_item:] if t["role"] == "agent"]

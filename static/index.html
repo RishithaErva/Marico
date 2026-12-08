@@ -120,6 +120,8 @@ label.small{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:c
     <div class="controls">
       <label class="small"><input type="checkbox" id="handsfree" checked> Hands-free (auto-listen after agent speaks)</label>
       <label class="small"><input type="checkbox" id="tts" checked> Agent voice</label>
+      <label class="small">Wait after I stop talking
+        <select id="pause"><option value="1200">1.2 s</option><option value="2000" selected>2 s</option><option value="3000">3 s</option></select></label>
       <label class="small"><input type="checkbox" id="trace"> Show tool calls</label>
       <label class="small"><input type="checkbox" id="dnc"> Override DNC (test)</label>
     </div>
@@ -271,22 +273,57 @@ function loadVoices() {
 function stopSpeaking() { speakToken++; try { currentAudio && currentAudio.pause(); } catch {} try { speechSynthesis.cancel(); } catch {} }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+// End-of-turn detection: Chrome ends recognition on very short pauses, which cut the retailer off
+// mid-sentence. We keep recognition running (continuous) and only treat the turn as finished after
+// a real pause (configurable), or when the mic button is pressed.
+let silenceTimer = null, wantListening = false, heard = {text: "", conf: null};
+const pauseMs = () => Number($("#pause").value) || 2000;
+
 function listen() {
   if (!SR) { $("#status").textContent = "Speech recognition needs Chrome/Edge — type instead."; return; }
   if (listening || !call || call.ended) return;
-  rec = new SR(); rec.lang = call.locale; rec.interimResults = true; rec.maxAlternatives = 1;
-  let final = "", conf = null;
-  rec.onresult = e => {
-    let interim = "";
-    for (const r of e.results) { if (r.isFinal) { final = r[0].transcript; conf = r[0].confidence; } else interim += r[0].transcript; }
-    $("#text").value = final || interim;
-  };
-  rec.onend = () => { listening = false; $("#mic").classList.remove("live"); if (final.trim()) send(final, conf); };
-  rec.onerror = () => {};
-  rec.start(); listening = true; $("#mic").classList.add("live"); $("#status").textContent = `Listening (${call.locale})…`;
+  wantListening = true; heard = {text: "", conf: null};
+  startRec();
 }
-function stopListening() { try { rec && rec.abort(); } catch {} listening = false; $("#mic").classList.remove("live"); }
-$("#mic").onclick = () => listening ? stopListening() : listen();
+function startRec() {
+  rec = new SR(); rec.lang = call.locale; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
+  rec.onresult = e => {
+    let finals = "", interim = "", confs = [];
+    for (const r of e.results) {
+      if (r.isFinal) { finals += r[0].transcript + " "; if (r[0].confidence) confs.push(r[0].confidence); }
+      else interim += r[0].transcript;
+    }
+    heard = {text: (finals + interim).replace(/\s+/g, " ").trim(), conf: confs.length ? Math.min(...confs) : null};
+    $("#text").value = heard.text;
+    $("#status").textContent = `Listening (${call.locale})… pause ${(pauseMs() / 1000).toFixed(1)}s or tap 🎙 to send`;
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(finishTurn, pauseMs());
+  };
+  rec.onerror = ev => { if (ev.error === "not-allowed") { wantListening = false; $("#status").textContent = "Microphone blocked — allow it in Chrome, or type."; } };
+  rec.onend = () => {  // Chrome stops by itself after long silence: restart unless the turn is over
+    listening = false;
+    if (wantListening && call && !call.ended) { try { startRec(); } catch {} }
+    else $("#mic").classList.remove("live");
+  };
+  rec.start(); listening = true; $("#mic").classList.add("live");
+  $("#status").textContent = `Listening (${call.locale})…`;
+}
+function finishTurn() {
+  clearTimeout(silenceTimer);
+  const {text, conf} = heard;
+  if (!text) return;
+  stopListening();
+  send(text, conf);
+}
+function stopListening() {
+  wantListening = false; clearTimeout(silenceTimer);
+  try { rec && rec.abort(); } catch {}
+  listening = false; $("#mic").classList.remove("live");
+}
+// Mic button: start listening, or (while listening) send what was said right away.
+$("#mic").onclick = () => listening ? (heard.text ? finishTurn() : stopListening()) : listen();
+try { const v = localStorage.getItem("pauseMs"); if (v) $("#pause").value = v; } catch {}
+$("#pause").onchange = () => { try { localStorage.setItem("pauseMs", $("#pause").value); } catch {} };
 
 // ------------------------------------------------------------ call flow
 async function agentSays(state) {
@@ -321,11 +358,20 @@ async function send(text, conf) {
     if (state.language !== lang) warmFiller(state.language);
     await agentSays(state);
   }
-  catch (e) { clearTimeout(timer); $("#status").textContent = "⚠ " + e.message; }
+  catch (e) {
+    clearTimeout(timer); stopSpeaking();
+    $("#status").textContent = "⚠ " + e.message + "  (Your last line was not processed; press Enter to resend.)";
+    $("#text").value = text;
+    const last = [...document.querySelectorAll(".msg.retailer")].pop(); if (last) last.style.opacity = .45;
+  }
   busy = false;
 }
 $("#text").onkeydown = e => { if (e.key === "Enter") send($("#text").value, null); };
-$("#hang").onclick = async () => { stopSpeaking(); await send("(Retailer hangs up the phone.)"); };
+$("#hang").onclick = async () => {
+  stopSpeaking(); stopListening(); if (!call) return;
+  try { update(await api(`/api/calls/${call.call_id}/end`, {})); add("retailer", "(hung up)"); }
+  catch (e) { $("#status").textContent = "⚠ " + e.message; endUI(); }
+};
 
 // ------------------------------------------------------------ records view
 document.querySelectorAll(".tab").forEach(b => b.onclick = () => {

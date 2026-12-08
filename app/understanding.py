@@ -116,3 +116,17 @@ def ambiguous_for(said: str, sku_id: str, products: Dict[str, Product]) -> List[
     if not hits or any(len(m) == 1 for m in hits):
         return []
     return min(hits, key=len)
+
+
+# Wording that means the retailer is complaining about a PAST order, not placing a new one.
+_COMPLAINT = ["galat", "wrong", "complaint", "shikayat", "ki jagah", "instead of", "sirf", "only got", "kam aaye",
+              "kam aaya", "kam bheje", "nahi aaya", "nahi aaye", "nahi pahuncha", "toota", "tuta", "damaged", "broken",
+              "kharab", "expired", "short", "missing", "गलत", "शिकायत", "की जगह", "सिर्फ", "कम आए", "नहीं आया", "टूटा",
+              "खराब", "తప్పు", "ఫిర్యాదు", "தவறு", "புகார்"]
+_PAST = ["pichhli baar", "pichli baar", "last time", "last order", "pichhla order", "पिछली बार", "पिछले ऑर्डर",
+         "గతసారి", "போன முறை", "bheje the", "bheja tha", "aaye the", "aaya tha", "sent", "delivered", "भेजे थे", "आए थे"]
+
+
+def sounds_like_complaint(text: str) -> bool:
+    """A complaint about a previous delivery: complaint wording AND a reference to the past."""
+    return _has(text, _COMPLAINT) and _has(text, _PAST)

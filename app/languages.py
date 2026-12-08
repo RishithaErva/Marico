@@ -2,15 +2,15 @@
 
 LANGUAGES = {
     # name: (BCP-47 locale, Twilio <Say> voice, native-script note for the LLM)
-    "Hindi": ("hi-IN", "Google.hi-IN-Standard-A", "Devanagari script; natural Hinglish with English product names is fine"),
+    "Hindi": ("hi-IN", "Google.hi-IN-Standard-A", "write in Devanagari script, never Roman letters (e.g. 'नमस्ते जी, कितने पीस भेज दूँ?'); natural Hinglish words are fine"),
     "English": ("en-IN", "Google.en-IN-Standard-A", "simple Indian English"),
-    "Tamil": ("ta-IN", "Google.ta-IN-Standard-A", "Tamil script"),
-    "Telugu": ("te-IN", "Google.te-IN-Standard-A", "Telugu script"),
-    "Kannada": ("kn-IN", "Google.kn-IN-Standard-A", "Kannada script"),
-    "Malayalam": ("ml-IN", "Google.ml-IN-Standard-A", "Malayalam script"),
-    "Marathi": ("mr-IN", "Google.mr-IN-Standard-A", "Devanagari script (Marathi)"),
-    "Gujarati": ("gu-IN", "Google.gu-IN-Standard-A", "Gujarati script"),
-    "Bengali": ("bn-IN", "Google.bn-IN-Standard-A", "Bengali script"),
+    "Tamil": ("ta-IN", "Google.ta-IN-Standard-A", "write in Tamil script, never Roman letters (e.g. 'வணக்கம், எத்தனை பீஸ் அனுப்பட்டும்?')"),
+    "Telugu": ("te-IN", "Google.te-IN-Standard-A", "write in Telugu script, never Roman letters (e.g. 'నమస్తే, ఎన్ని పీసులు పంపాలి?')"),
+    "Kannada": ("kn-IN", "Google.kn-IN-Standard-A", "write in Kannada script, never Roman letters"),
+    "Malayalam": ("ml-IN", "Google.ml-IN-Standard-A", "write in Malayalam script, never Roman letters"),
+    "Marathi": ("mr-IN", "Google.mr-IN-Standard-A", "write Marathi in Devanagari script, never Roman letters"),
+    "Gujarati": ("gu-IN", "Google.gu-IN-Standard-A", "write in Gujarati script, never Roman letters"),
+    "Bengali": ("bn-IN", "Google.bn-IN-Standard-A", "write in Bengali script, never Roman letters"),
 }
 
 # Languages in the data without reliable STT/TTS support on our free stack: fall back
