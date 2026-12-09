@@ -2,7 +2,7 @@
 
 Usage:  .venv/bin/python scripts/run_scenarios.py            # all
         .venv/bin/python scripts/run_scenarios.py CS03 CS07  # some
-Writes a report to outputs/scenario_report.md. Uses a temp folder for records.
+Writes a report to outputs/scenario_report.md. Uses a throwaway database.
 """
 import pathlib
 import sys
@@ -10,9 +10,9 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from app import records  # noqa: E402
+from app import db  # noqa: E402
 
-records.OUT = pathlib.Path(tempfile.mkdtemp())
+db.use(pathlib.Path(tempfile.mkdtemp()) / "scenarios.db")  # throwaway database, seeded fresh from the workbook
 from app.agent import Agent  # noqa: E402
 from app.data import get_store  # noqa: E402
 from app.tools import CallSession  # noqa: E402

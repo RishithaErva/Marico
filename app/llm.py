@@ -15,18 +15,20 @@ import time
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
-from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+from openai import NOT_GIVEN, APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from .data import ROOT
 
 load_dotenv(ROOT / ".env")
 log = logging.getLogger("llm")
 
+GEMINI_NO_NONE = {"gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
+
 PROVIDERS = {
     # Lite models answer in ~1-2s with good tool calling and no "thinking" delay: right for voice.
     # Each Gemini model has its own free daily quota, so several models = more headroom.
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY",
-               "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.1-flash-lite,gemini-3-flash-preview"),
+               "gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-flash-lite-latest"),
     # ~0.5s per call on Groq; gpt-oss-120b is the strongest at tool calling, the others are backups.
     "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"),
     "openai": (None, "OPENAI_API_KEY", "gpt-4.1-mini"),
@@ -78,7 +80,8 @@ class LLM:
             env_models = os.getenv("LLM_MODEL") if prov == primary else os.getenv(f"{prov.upper()}_MODELS")
             client = OpenAI(api_key=key, base_url=base_url, max_retries=0)
             for m in [x.strip() for x in (env_models or default_models).split(",") if x.strip()]:
-                extra = ({"reasoning_effort": "none"} if prov == "gemini"
+                # Fastest thinking setting each model accepts (measured): some Gemini models reject "none".
+                extra = ({"reasoning_effort": "low" if m in GEMINI_NO_NONE else "none"} if prov == "gemini"
                          else {"reasoning_effort": "low"} if "gpt-oss" in m else {})
                 self.backends.append(Backend(prov, m, client, extra))
         if not self.backends:
@@ -117,6 +120,7 @@ class LLM:
         client = b.client.with_options(timeout=timeout)
         messages = self._for_provider(b.provider, messages)
         try:
+            tools = tools or NOT_GIVEN  # a turn may offer no tools (e.g. the greeting)
             return client.chat.completions.create(model=b.model, messages=messages, tools=tools,
                                                   temperature=0.3, **b.extra)
         except APIStatusError as e:
@@ -133,6 +137,16 @@ class LLM:
             timeout = fast if attempt == 0 else max(fast, 20.0)
             now = time.time()
             ready = [b for b in self.backends if b.benched_until <= now] or self.backends
+            if attempt == 0:
+                # Groq's per-minute cap frees up within a second or two; a short wait for the fast primary
+                # (~0.6s/answer) beats failing over to a slower provider (~2.5-3s/answer).
+                primary = self.backends[0].provider
+                if not any(b.provider == primary for b in ready if b.benched_until <= now):
+                    soon = min((b.benched_until for b in self.backends if b.provider == primary), default=0) - now
+                    if 0 < soon <= float(os.getenv("LLM_PRIMARY_WAIT", "2.5")):
+                        time.sleep(soon + 0.1)
+                        now = time.time()
+                        ready = [b for b in self.backends if b.benched_until <= now] or self.backends
             if attempt == 1:  # don't spend the patient pass on models that are out of daily quota
                 ready = [b for b in ready if b.benched_until - now < 600] or ready
             for b in ready:

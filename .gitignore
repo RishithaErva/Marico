@@ -10,3 +10,7 @@ __pycache__/
 # generated at runtime (keep the folder)
 outputs/*
 !outputs/.gitkeep
+# SQLite database (rebuilt from the workbook on first start)
+data/*.db
+data/*.db-wal
+data/*.db-shm

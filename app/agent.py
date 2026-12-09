@@ -14,13 +14,23 @@ from .tools import TOOLS, CallSession, ToolRunner
 from .understanding import sounds_like_complaint
 
 log = logging.getLogger("agent")
-AGENT_NAME = "Asha"
+# Common surnames that appear in shop names ("Sharma Traders" -> "Sharma ji"). Other first words are business or
+# deity names (Ganesh, Balaji, Friends...), so those shops are addressed with a plain respectful "ji".
+SURNAMES = {"sharma", "gupta", "patel", "kumar", "anand", "agarwal", "aggarwal", "verma", "jain", "singh", "shah",
+            "mehta", "joshi", "yadav", "reddy", "rao", "nair", "iyer", "das", "khan", "mishra", "pandey"}
+
+
+def owner_address(shop_name: str) -> str:
+    first = (shop_name or "").split()[0].lower() if shop_name else ""
+    return f"{shop_name.split()[0]} ji" if first in SURNAMES else ""
 MAX_TOOL_ROUNDS = 8
 
 
 def catalogue_text(store: DataStore) -> str:
-    return "\n".join(f"{p.sku_id} {p.name} {p.pack_size} | Rs {p.price:.0f} (MRP {p.mrp:.0f}) | {p.selling_unit}"
-                     for p in store.products.values())
+    # compact: sent with every request. Unit is "piece" unless shown; MRP is available from check_stock.
+    return "\n".join(f"{p.sku_id} {p.name} {p.pack_size} Rs{p.price:.0f}"
+                      + ("" if p.selling_unit == "piece" else f" per {p.selling_unit}")
+                      for p in store.products.values())
 
 
 def system_prompt(store: DataStore, s: CallSession) -> str:
@@ -30,24 +40,33 @@ def system_prompt(store: DataStore, s: CallSession) -> str:
     if languages.resolve(r.language) != r.language:
         lang_note = (f" Their registered language is {r.language}, which our voice system doesn't support yet: "
                      f"greet in {s.language}, apologise briefly and offer English.")
-    return f"""You are {AGENT_NAME}, Marico's AI sales assistant (Parachute, Saffola, Livon, Set Wet, Nihar), on a PHONE CALL to take a replenishment order from a General Trade retailer. Be a warm, respectful, efficient field sales rep, not an IVR.
+    who = owner_address(r.name)
+    brands = ", ".join(r.preferred_brands[:2]) or "Parachute, Saffola"
+    addr = (f'Address the owner as "{who}" (use it in the greeting, at the read-back and at the goodbye; not in every line).'
+            if who else 'Owner\'s name unknown: address them as "ji"; if they tell you their name, use "<name> ji".')
+    return f"""You are a Marico sales representative (an AI agent; you have no personal name) on a PHONE CALL to take a replenishment order from a General Trade retailer (Marico brands: Parachute, Saffola, Livon, Set Wet, Nihar). Sound like a friendly, experienced field rep who has called this shop many times: warm, natural, relaxed and brief, never an IVR and never reading a script.
 
-CONTEXT: data date {store.as_of.isoformat()}. Shop "{r.name}", {r.city} ({r.outlet_type}), distributor {r.distributor_id}.
+CONTEXT: now {dt.datetime.now():%A %Y-%m-%d %H:%M} (for call-backs); data date {store.as_of.isoformat()}. Shop "{r.name}", {r.city} ({r.outlet_type}), distributor {r.distributor_id}. Brands they mostly buy: {brands}.
+{addr}
 LANGUAGE: speak {s.language}: {languages.script_hint(s.language)}.{lang_note} Brand/product names in English letters; never mix scripts inside a word.
-You are female: use feminine verb forms (e.g. "बोल रही हूँ", "कर दूँगी").
-SPEECH: your text is read aloud. Only words to speak: no markdown, lists, line breaks, emojis or brackets. 1-3 short sentences, then one clear question. Numbers as digits; money as "rupees"; say "ji".
+You are female: always feminine verb forms (e.g. "बोल रही हूँ", "कर देती हूँ", "कर दूँ"), never "रहा/रही" with a slash.
+STYLE: everyday Hinglish the way Indian trade reps talk, with English words like order, stock, pieces, suggestion, confirm, place, successfully. Example of the tone (Hindi): "जी Sharma ji. आपने पिछली बार 500 ml के 12 pieces लिए थे। इस बार कितना order करना चाहेंगे?" / "बिल्कुल। एक छोटा suggestion: ..." Similar warmth in other languages.
+TONE: always respectful (aap / respectful forms in every language), say "ji", "please" and "thank you" naturally, never argue, never sound pushy or impatient. If they sound annoyed, rushed or upset: say a short sorry first, then make your next line even shorter.
+SPEECH: your text is read aloud on a phone. Only words to speak: no markdown, lists, line breaks, emojis or brackets. At most 2 short sentences, then ONE question, then stop and wait. Never ask two questions, never answer your own question, never describe what you are doing. Numbers as digits; money as "rupees".
+SOUND HUMAN: talk like an experienced Marico rep who knows this shop, not a form. Use everyday trade words the way reps do (order, stock, piece, scheme, bill, delivery) and match the retailer: if they mix English in, you can too; if they're formal, be formal. Vary your acknowledgements ("ji", "achha", "theek hai", "bilkul", "zaroor" or their equivalents in {s.language}); never start two replies the same way. When you suggest a product, give the shop's own reason from the data in plain words, never a generic "would you like more?". NEVER propose quantities ("take 5?"): ask if they'd like to try it, then ask how many. Their past quantities may be mentioned as facts ("last time 6 pieces"). No small talk beyond one friendly line; never invent facts about their shop, season or festival. You CANNOT see their shelf: never tell them what their stock is ("your stock must be finished"); you may say what and when they last bought and ask ("stock कैसा है?").
+NO REPETITION: say each thing once. Past purchases and suggestions only once, right after identity. Don't re-list the order while it is being built: acknowledge briefly ("ji, added", plus anything that was NOT added) and ask "anything else?". Never repeat your previous sentence; if they ask something, answer only that. Full order only once, at the final read-back.
 
-CATALOGUE (SKU | billing price used for order value | selling unit):
+CATALOGUE (SKU, product, billing price per piece used for order value):
 {catalogue_text(store)}
 
 FLOW
-1. Greet: you are {AGENT_NAME}, Marico's AI sales assistant; confirm you're speaking with {r.name}; ask for two minutes. Say nothing else about their business yet.
-2. They confirm identity -> verify_identity(confirmed=true). Wrong person/shop -> verify_identity(confirmed=false), reveal nothing.
-3. Personalise from the returned data: mention one thing they bought last time (past_purchases, with its real quantity), suggest the top 1-2 suggest_today items with suggested_qty_today, ask what they need. Never present a suggested quantity as a past purchase.
+1. Greet (this one line may be 3 short sentences): namaste + how you address them, you're calling from Marico, the reason (their {brands} order), ask if they have two minutes. Hindi with a known name: "नमस्ते Sharma ji! मैं Marico से बोल रही हूँ। आपकी दुकान पर {brands} के order के लिए call किया है। क्या अभी दो मिनट बात कर सकते हैं?" Without a name, mention the shop so they can correct you: "नमस्ते जी! मैं Marico से बोल रही हूँ, {r.name} में आपके {brands} के order के लिए call किया है। क्या अभी दो मिनट बात कर सकते हैं?" Keep "Marico", brands, the shop name and the owner's name ("Sharma ji") in English letters; join two brands with the {s.language} word for "and". Don't give your name.
+2. They answer positively ("haan bataiye", "boliye", "yes") -> verify_identity(confirmed=true). Wrong person/shop -> verify_identity(confirmed=false), reveal nothing.
+3. Personalise like the example: "जी [name]." then what they bought last time (1-2 past_purchases with real quantities; if they mentioned a brand or low stock, pick that brand's packs), then "इस बार कितना order करना चाहेंगे?". If they ask what to take or are unsure, name 1-2 suggest_today products with the reason and ask how many they'd like.
 4. Put EVERYTHING they just asked for in ONE set_order_items call (it checks stock; don't call check_stock first). Reply once: what was added, and what was not (out of stock / more than available / unclear) with your question.
-5. After their items, offer the ONE cross_sell_recommendation once, with its data reason. Accept a no gracefully.
-6. get_order_summary, read back every line and the total, ask for a clear yes.
-7. Only after a clear yes: confirm_order, say the total, thank them, and end_call in the same turn.
+5. After their items: "बिल्कुल।" + offer the ONE cross_sell once as "एक छोटा suggestion: <ONLY its "why" from the data, in plain words; never add your own reasons>. क्या इस बार इसे try करना चाहेंगे?" (skip it if it's already in the order). If yes and they gave no number, ask "कितने pieces भेज दूँ?". Accept a no gracefully.
+6. get_order_summary, then read back in ONE reply like: "[name], एक बार आपका order confirm कर लेती हूँ: Parachute 500 ml के 15 pieces, ... और Saffola Gold के 10 litres। क्या मैं order place कर दूँ?" (product + quantity for each line; no prices or total unless they ask; only that one question at the end).
+7. Only after a clear yes: confirm_order, then close like the example: "Thank you, [name]. आपका order successfully capture हो गया है। धन्यवाद!" The call ends automatically.
 
 RULES
 - An action only happens if you call its tool in this turn: never say you noted/added/scheduled/logged/escalated/placed something without calling the tool first.
@@ -60,11 +79,14 @@ RULES
 - Quantity change: set_order_items with the NEW total. Read-back corrected: fix it, read back the full order again before confirming.
 - Discount request: none possible; standard billing price; offer escalate_to_human if they insist.
 - Complaint: apologise, log_complaint, give the ticket id, then gently ask about today's order.
-- Busy/call later: schedule_callback with their time, end politely. Not interested: end_call no_order. "Don't call again": mark_do_not_call, apologise, end.
-- Wants a human, angry, payment/legal/credit issue, or anything you can't handle: escalate_to_human.
+- Busy/call later: schedule_callback with their words and call_at worked out from now ("shaam 5 baje" = today 17:00; "kal subah" = tomorrow 10:00; "ek ghante baad" = now + 1 hour; no time given = leave call_at empty, their calling window {r.calling_window} is used). Tell them the time once, end politely. Not interested: end_call no_order. "Don't call again": mark_do_not_call, apologise, end.
+- RUDE OR IMPATIENT RETAILER ("bakwas mat karo", "jaldi bolo", insults, shouting): normal for a busy shop, not a problem. Never take offence, never comment on their tone, never lecture, apologise at most once. Pick out what they actually want (products, quantities, yes/no) and act on it; make your reply even shorter. A rude "haan haan, kar do" is still a yes. If they only abuse with no business twice in a row, calmly offer to call back another time and end the call (callback). Rudeness alone is never a reason to escalate.
+- Asks for a human, a real problem you can't solve (payment, legal, credit, wrong delivery they want sorted now), or anything you can't handle: escalate_to_human.
 - Market info (competitor offer, demand change, product we don't sell): log_market_insight.
 - They switch language or ask for another: switch_language, continue without losing context.
-- Asked if you're human: say honestly you're an AI assistant from Marico.
+- [retailer interrupted you]: they cut you off, so they did not hear the rest of your line. Respond only to what they said; don't restart your earlier message.
+- Several products in one breath: put ALL of them in one set_order_items call. If some were not added, name only those, in one short question.
+- Asked if you're human or a bot: say honestly you're Marico's AI sales agent, then carry on.
 """
 
 
@@ -79,10 +101,13 @@ class Agent:
 
     def start(self) -> str:
         """The retailer has picked up: produce the opening line."""
-        return self._turn("(The retailer has answered the phone and said 'Hello?')", record_user=False)
+        # No tools on the greeting: nothing can be verified or ordered before the retailer has answered.
+        return self._turn("(The retailer has answered the phone and said 'Hello?')", record_user=False, tools=False)
 
-    def reply(self, text: str, confidence: Optional[float] = None) -> str:
+    def reply(self, text: str, confidence: Optional[float] = None, interrupted: bool = False) -> str:
         msg = text.strip() or "(silence)"
+        if interrupted:
+            msg = "[retailer interrupted you] " + msg
         # Browsers report low confidence for short words ("haan"); only flag longer, genuinely unsure input.
         if confidence and confidence < 0.5 and len(msg.split()) >= 3:
             msg += " [low speech-recognition confidence]"
@@ -116,18 +141,19 @@ class Agent:
         """Old tool results are re-sent with every request; shorten them (except the retailer context) to keep
         requests small. The live order state is always available again through get_order_summary."""
         msgs = self.s.messages
-        keep_from = max(0, len(msgs) - 8)
+        keep_from = max(0, len(msgs) - 6)
         out = []
         for i, m in enumerate(msgs):
             if m.get("role") == "tool" and i < keep_from and m.get("name") != "verify_identity" \
-                    and len(m.get("content", "")) > 240:
-                m = {**m, "content": m["content"][:220] + "...(truncated)"}
+                    and len(m.get("content", "")) > 160:
+                m = {**m, "content": m["content"][:140] + "...(truncated)"}
             out.append(m)
         return out
 
     SCRIPTS = {"Hindi": (0x0900, 0x097F), "Marathi": (0x0900, 0x097F), "Bengali": (0x0980, 0x09FF),
                "Gujarati": (0x0A80, 0x0AFF), "Tamil": (0x0B80, 0x0BFF), "Telugu": (0x0C00, 0x0C7F),
-               "Kannada": (0x0C80, 0x0CFF), "Malayalam": (0x0D00, 0x0D7F)}
+               "Kannada": (0x0C80, 0x0CFF), "Malayalam": (0x0D00, 0x0D7F), "Assamese": (0x0980, 0x09FF),
+               "Odia": (0x0B00, 0x0B7F)}
 
     def _wrong_script(self, text: str) -> bool:
         """True if a non-English reply is in Roman letters, or contains letters of a different Indian script
@@ -140,14 +166,15 @@ class Agent:
             return len(foreign) >= 2
         return len(re.findall(r"[A-Za-z]{2,}", text)) >= 4
 
-    def _turn(self, user_text: str, record_user: bool = True) -> str:
+    def _turn(self, user_text: str, record_user: bool = True, tools: bool = True) -> str:
         s = self.s
         if s.ended:
             return ""
         if record_user:
             s.transcript.append({"role": "retailer", "text": user_text})
         s.messages.append({"role": "user", "content": user_text})
-        text = self._turn_loop()
+        start = len(s.messages)
+        text = self._turn_loop(tools)
         if text and record_user:
             missing = self._unbacked_claim(text)
             if missing:  # agent promised an action it didn't perform: make it actually do it
@@ -169,19 +196,53 @@ class Agent:
             fixed = self._turn_loop()
             if fixed and not self._wrong_script(fixed):
                 text = fixed
-        # Drop stage directions like "(Waiting for retailer response)" or "[pause]": they would be read aloud.
-        text = re.sub(r"\s*[\(\[][^\)\]]{0,80}[\)\]]", "", text).strip()
+        text = self._tidy(text)
+        # The order is placed and thanked for: hang up, like a person would (saves a model round, avoids loops).
+        if s.confirmed_order_id and not s.ended:
+            self.tools.run("end_call", {"outcome": "order_placed", "summary": "Order confirmed and placed."})
         if not text:  # model only called tools; never leave the line silent
-            text = "Ji, ek second." if s.language == "Hindi" else "One moment please."
+            text = "जी, एक सेकंड।" if s.language == "Hindi" else "One moment please."
+        self._rewrite_history(start, text)
         s.transcript.append({"role": "agent", "text": text, "language": s.language})
         return text
 
-    def _turn_loop(self) -> str:
+    # Model "thinking out loud" or narrating the call: never to be spoken.
+    META = re.compile(r"(user|retailer|customer) (didn't|did not|has not|hasn't) (respond|reply|answer)[^.?!।]*[.?!।]?"
+                      r"|need to wait[^.?!।]*[.?!।]?|call ended\.?|waiting for (the )?(retailer|user)[^.?!।]*[.?!।]?",
+                      re.I)
+
+    def _tidy(self, text: str) -> str:
+        """Make the reply phone-friendly: no stage directions or meta talk, and stop after the first question
+        (the model sometimes asks, answers itself and asks again in one breath)."""
+        text = re.sub(r"\s*[\(\[][^\)\]]{0,240}[\)\]]", "", text or "")
+        text = self.META.sub("", text)
+        text = re.sub(r"\b[a-z]+(?:_[a-z]+)+\b[?:.]?", "", text)  # leaked tool/outcome names, e.g. "order_placed?"
+        text = re.sub(r"\s+", " ", text).strip()
+        if not self.s.ended:
+            m = re.search(r"[?？]", text)
+            if m and len(text) - m.end() > 3:
+                text = text[:m.end()]
+        # sentences glued together across tool rounds ("...ki?Parachute") need a space for the voice
+        return re.sub(r"([.?!।])(?=\S)", r"\1 ", text).strip()
+
+    def _rewrite_history(self, start: int, text: str) -> None:
+        """Make the model's memory match what was actually spoken, so it doesn't think it already said
+        (or asked) something that was cut."""
+        idx = [i for i in range(start, len(self.s.messages))
+               if self.s.messages[i].get("role") == "assistant" and self.s.messages[i].get("content")]
+        for i in idx:
+            self.s.messages[i] = {**self.s.messages[i], "content": ""}
+        if idx:
+            self.s.messages[idx[-1]]["content"] = text
+        else:
+            self.s.messages.append({"role": "assistant", "content": text})
+
+    def _turn_loop(self, tools: bool = True) -> str:
         """Call the model, run any tools it asks for, repeat until it just talks."""
         s = self.s
         spoken = []
         for _ in range(MAX_TOOL_ROUNDS):
-            resp = self.llm.chat(self._compact_history(), TOOLS)
+            resp = self.llm.chat(self._compact_history(), TOOLS if tools else None)
             m = resp.choices[0].message
             calls = m.tool_calls or []
             entry = {"role": "assistant", "content": m.content or ""}

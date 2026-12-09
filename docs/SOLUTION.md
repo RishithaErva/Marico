@@ -27,7 +27,8 @@ cannot place an order the business rules don't allow.
 
 **Tested against the workbook's call scenarios:** all 19 `Call_Scenarios` (CS01–CS19) are automated
 as scripted conversations against the live agent (`scripts/run_scenarios.py`), and all 19 pass.
-Thirteen offline rule tests cover the hard limits without any AI model involved.
+Twenty-three offline rule tests cover the hard limits without any AI model involved, and a concurrency test
+runs several server processes against one database (2, 5 and 10 tested) to show stock is never oversold.
 
 ---
 
@@ -49,7 +50,7 @@ Thirteen offline rule tests cover the hard limits without any AI model involved.
  ┌─────────────────────┐           ┌──────────────────────────────────────────┐
  │ Text-to-speech      │ <──────── │ Tools + business rules (deterministic)   │
  │ (neural voices,     │   reply   │  verify identity · check stock ·         │
- │  9 Indian languages)│           │  set order line · read back · confirm ·  │
+ │ 10 Indian languages)│           │  set order line · read back · confirm ·  │
  └─────────────────────┘           │  callback · complaint · escalate · DNC   │
                                    └───────────────┬──────────────────────────┘
                                                    │
@@ -65,13 +66,14 @@ Thirteen offline rule tests cover the hard limits without any AI model involved.
 | Layer | Prototype choice | Why | Production direction |
 |---|---|---|---|
 | Voice channel | Browser call simulator (FastAPI web app); Twilio phone calls (webhooks written, need a trial account) | Reliable live demo; consent-based real calls on verified numbers only | Indian telephony provider with DLT-registered caller ID, SIP trunking, call recording |
-| Speech-to-text | Chrome Web Speech API (browser); Twilio speech recognition (phone), both with Indian locales | Free, supports hi-IN, ta-IN, te-IN and others | Streaming STT tuned for Indian languages and code-mixed speech, with a custom vocabulary of brand and SKU names |
-| Text-to-speech | Microsoft neural voices via `edge-tts`, streamed sentence by sentence; Google voices on Twilio | Natural Hindi and regional voices regardless of the viewer's browser | Licensed neural TTS with a consistent brand voice per language |
+| Speech-to-text | Chrome Web Speech API (browser); Twilio speech recognition (phone), both with Indian locales, including as-IN for Assamese | Free, supports hi-IN, ta-IN, te-IN and others | Streaming STT tuned for Indian languages and code-mixed speech, with a custom vocabulary of brand and SKU names |
+| Text-to-speech | Microsoft neural voices via `edge-tts`, streamed sentence by sentence; Google voices on Twilio. Assamese and Odia: Azure Speech's native voices when a key is set (free tier); otherwise Assamese is read by the Bengali voice (same alphabet) and Odia shops are called in Hindi | Natural Hindi and regional voices regardless of the viewer's browser | Licensed neural TTS with a consistent brand voice per language |
 | Language model | Groq (`gpt-oss-120b`, about 0.5–1 s per request) as primary, Gemini Flash-Lite as backup, with automatic failover across models and providers mid-call | Fast enough for conversation; reliable tool calling; zero cost for the prototype | Contracted enterprise LLM with an SLA, prompt caching, and a smaller fine-tuned model for routine turns |
-| Conversation logic | System prompt + 12 tools + code guardrails | Keeps the model honest; every action is auditable | Same pattern, plus evaluation harness and A/B testing of prompts |
+| Conversation logic | System prompt + 12 tools + code guardrails; tone modelled on a real field rep's call (greeting from Marico, last purchase, "एक छोटा suggestion", one-line read-back); copes with blunt or rude retailers | Keeps the model honest; every action is auditable | Same pattern, plus evaluation harness and A/B testing of prompts |
 | Recommendation engine | Deterministic rules in `app/recommender.py` | Explainable, testable, consistent | Rules + demand forecasting model per outlet-SKU |
-| Data integration | Excel workbook loaded in memory; stock allocated on order | Matches the brief | APIs to DMS (distributor stock), OMS (orders), CRM (tasks), consent / DND registry |
-| Outputs | JSONL + CSV in `outputs/` | Easy to inspect and import | Events on a message queue into OMS / CRM / data warehouse |
+| Data integration | SQLite database (`data/marico.db`) seeded from the Excel workbook. Stock is **held** while a call takes the order and **allocated** in one locked transaction at confirmation; live call state is saved after every turn. Any number of server processes can share it (tested with 2, 5 and 10 at once) | Real SQL tables and constraints with zero setup; queryable with any SQL tool | Postgres (same schema) behind APIs to DMS (distributor stock), OMS (orders), CRM (tasks), consent / DND registry |
+| Outputs | SQL tables `orders`, `order_lines`, `tasks`, `calls` (with transcript); CSV export | Easy to query, report on and import |
+| Scheduling | Call-back reminders: "shaam 5 baje call karna" becomes a task due today 17:00; the console pops it up when due and moves the shop to the top | Retailers who are busy get called back when they asked | Dialler that places call-backs automatically within calling hours | Events on a message queue into OMS / CRM / data warehouse |
 
 ### 2.3 Guardrails enforced in code
 
@@ -82,8 +84,13 @@ Thirteen offline rule tests cover the hard limits without any AI model involved.
 | Invented or wrong SKU | Only catalogue SKU_IDs are accepted |
 | Agent guesses a quantity ("thoda zyada") | A quantity is rejected unless the retailer said a number, "same as last time", or said yes right after the agent proposed specific quantities |
 | Slow multi-item orders | The whole order is validated in one tool call (`set_order_items`), each line checked separately, so a 5-item order costs one round-trip, not five |
+| Product added that the retailer never asked for (a number for one item adding the other suggested items) | A line is accepted only if the retailer named that product, agreed to the agent's mention of it, or asked for "same as last time" |
+| Two calls (on any number of servers) sell the same last units | Stock is held per call inside a locked transaction; confirmation re-checks and allocates atomically; holds lapse after 15 minutes if a call dies |
+| The same shop dialled twice at once | Refused: the shop is already on a live call |
 | Agent guesses a product ("Parachute small bottle") | If the retailer's words match several SKUs, the line is rejected and the options are returned for the agent to ask about |
 | A complaint about a past delivery ("12 ki jagah sirf 8 bheje") is mistaken for a new order | Complaint wording is detected in code: order changes are blocked and the agent is directed to log the complaint first |
+| Quantity in boxes, cartons or peti ("10 box") | No box-to-piece conversion in the data: the line is rejected in code until the retailer says how many pieces |
+| Rude or blunt replies | A clear yes inside a grumble still counts ("faltu time waste mat karo, haan theek hai confirm"); "yes, but not now" doesn't; a complaint and an order in one breath are both handled |
 | Unclear speech turned into an order | When speech recognition is unsure, order changes are blocked until the retailer repeats or confirms |
 | Order confirmed without the retailer agreeing | `confirm_order` reads the retailer's actual last words and requires a clear yes |
 | Order changed after the read-back | Confirmation is blocked until the full order is read back again |
@@ -111,8 +118,9 @@ in the data: 40% of retailers prefer 17:00–19:00, 29% 12:00–14:00, 19% 15:00
 
 **Architecture changes needed for that scale:**
 
-1. **Stateless call workers** behind a load balancer, with conversation state in Redis instead of
-   server memory, so any worker can serve any turn and capacity scales horizontally.
+1. **Stateless call workers** behind a load balancer. The prototype already works this way: call state is
+   saved in the database after every turn, so any server can take any turn. At scale the store moves to
+   Redis or Postgres so many machines can share it.
 2. **Streaming voice pipeline** (telephony media streams → streaming STT → LLM token streaming →
    streaming TTS). This brings the gap between the retailer finishing and the agent speaking from
    the prototype's 1–3 seconds (longer when free tiers are congested) to under 1 second, and
@@ -121,7 +129,8 @@ in the data: 40% of retailers prefer 17:00–19:00, 29% 12:00–14:00, 19% 15:00
    retailer's window, respects regulatory calling hours and DND status, retries unanswered calls,
    and **flattens the evening peak** by moving flexible retailers into quieter windows.
 4. **Inventory reservation via the distributor system (DMS)** with short-lived holds during the
-   call, so two calls can't sell the same last units. The prototype does this in memory.
+   call, so two calls can't sell the same last units. The prototype already does this (holds plus atomic
+   allocation in SQLite, `scripts/concurrency_test.py`); production does the same against the DMS.
 5. **AI cost and capacity controls:** prompt caching of the fixed instructions and catalogue; a
    retailer-specific context of about 1,500 tokens instead of the whole catalogue; a small, cheap
    model for routine turns and a larger one for complaints and edge cases; provisioned throughput
@@ -171,6 +180,11 @@ With this snapshot, 97 retailers are due and 3 are skipped (do-not-call).
 
 ### 3.3 How much to recommend
 
+**The agent never proposes a quantity to the retailer.** Like a field rep, it mentions what they bought last
+time, asks how many they want, and for a new product asks "would you like to try it?" and then "how many?".
+Internally the system still estimates a quantity, used to rank whom to call and to estimate each call's
+expected order value:
+
 `suggested quantity = ⌈ average monthly quantity × purchase cycle ÷ 30 ⌉ − estimated units left`,
 then never below the minimum order quantity and **never above available distributor stock**.
 
@@ -179,8 +193,8 @@ is estimated to be sold through, so the suggestion is ⌈12 × 12 ÷ 30⌉ = **5
 snapshot, 58 of the recommendations across all retailers were capped by distributor stock. Those
 are orders that would otherwise have failed or been short-shipped.
 
-For a cross-sell item the retailer has never bought, the first order is a small trial: about a
-week's sales of the outlet's typical SKU, with a minimum of 2 units.
+For a cross-sell item the retailer has never bought, the planning estimate is a small trial (about a week's
+sales of the outlet's typical SKU, at least 2 units); on the call, the retailer decides the number.
 
 ### 3.4 When to cross-sell
 
@@ -246,7 +260,7 @@ Numbers marked *assumption* must be confirmed in a controlled pilot (see 4.2). N
 
 | Phase | Timeline (indicative) | Scope |
 |---|---|---|
-| **0. Prototype** (this submission) | Done | End-to-end agent, guardrails, recommendations, 9 languages, browser + Twilio channels, scenario test suite |
+| **0. Prototype** (this submission) | Done | End-to-end agent, guardrails, recommendations, 10 languages, browser + Twilio channels, multi-server concurrency, call-back reminders, scenario test suite |
 | **1. Pilot-ready** | 6–8 weeks | Indian telephony with registered caller IDs; integrate the distributor DMS (live stock), OMS (orders) and CRM (tasks); consent and DND checks; call recording with disclosure; streaming voice pipeline under 1 second; Odia and Assamese voice support; human QA console |
 | **2. Pilot** | 8 weeks | Controlled A/B test (section 4.2); weekly prompt and rule tuning from transcripts; train STT vocabulary on real calls |
 | **3. Scale-up** | 3–6 months | Region-wise waves to 5 lakh outlets a day; peak-window load balancing; second AI provider for resilience; cost optimisation |
@@ -281,8 +295,8 @@ Numbers marked *assumption* must be confirmed in a controlled pilot (see 4.2). N
 - Saffola Gold quantities in litres are read as 1-litre packs, per the README unit rule.
 - Odia and Assamese (10% of retailers) have no reliable free speech support; the agent greets in
   Hindi and offers English. Production needs a vendor that supports both.
-- Confirmed orders reduce the in-memory stock snapshot to simulate allocation; restarting the
-  prototype resets it to the workbook values.
+- Confirmed orders reduce stock in the SQLite database to simulate allocation; `scripts/reset_db.py`
+  restores the workbook values.
 - The prototype uses free AI tiers, which have daily and per-minute quotas and occasional overload
   (observed during testing: Gemini returned "overloaded" for all models for periods of time; Groq
   allows about 8,000 tokens per minute per model). Production would use contracted capacity

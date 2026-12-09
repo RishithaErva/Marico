@@ -65,7 +65,7 @@ def replenishment(store: DataStore, r: Retailer) -> List[Recommendation]:
         s = store.stock_for(r.distributor_id, h.sku_id)
         qty = min(max(need, p.moq), s.available)
         recs.append((urgency, h.avg_monthly_qty * p.price, Recommendation(
-            sku_id=p.sku_id, label=p.label, reason="regular item, likely running low" if urgency >= 0.5 else "regular item",
+            sku_id=p.sku_id, label=p.label, reason="regular item; going by their usual ordering, it may be running low (estimate, not their actual stock)" if urgency >= 0.5 else "regular item",
             suggested_qty=qty, available_stock=s.available, stock_status=s.status, unit_price=p.price,
             last_qty=h.last_qty, avg_monthly_qty=h.avg_monthly_qty, days_since_last_order=h.days_since,
             est_units_left=left,
@@ -150,7 +150,7 @@ def _pitch(store: DataStore, r: Retailer, p: Product, flag: str, own) -> str:
     brands = {store.products[h.sku_id].brand for h in hist}
     if p.brand in brands:
         return f"They already stock {p.brand} products; {p.label} is a {p.brand} item they don't carry yet."
-    return f"{p.label} is a {p.category.lower()} item not yet stocked in this outlet; a small trial quantity is suggested."
+    return f"{p.label} is a {p.category.lower()} item not yet stocked in this outlet; worth a try."
 
 
 # ---- call planning --------------------------------------------------------------
@@ -166,7 +166,7 @@ def call_priority(store: DataStore, r: Retailer) -> dict:
     elif due_ratio >= 0.8:
         decision, why = "call", f"{days_since_any} days since last order vs {r.purchase_frequency_days}-day cycle"
     elif any((x.est_units_left or 0) == 0 for x in recs):
-        decision, why = "call", "at least one regular SKU likely sold out"
+        decision, why = "call", "a product they buy regularly has probably run out (estimated from past orders)"
     else:
         decision, why = "wait", f"not due yet ({days_since_any}/{r.purchase_frequency_days} days)"
     return {
