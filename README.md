@@ -8,6 +8,10 @@ record; complaints, call-backs and escalations become CRM tasks.
 Built for the *Marico AI-Powered General Trade Telecalling* challenge, on the synthetic workbook
 supplied with it (`Marico_Synthetic_Data.xlsx`).
 
+🎥 **[Watch the demo video](https://drive.google.com/file/d/1STveda9upnc43MOf03_C54DRVjQJU2sb/view?usp=sharing).** One call that handles a complaint
+and escalation, boxes instead of pieces, an out-of-stock item, a stock limit, a language switch and a
+quantity change, then the Insights and Orders & tasks screens and the multi-server concurrency test.
+
 **Design principle: the LLM talks, the code decides.** The model handles the conversation. Stock,
 quantities, prices, units, the cross-sell choice, the read-back and the final "yes" are checked in
 Python before anything is written.
