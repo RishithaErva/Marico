@@ -68,6 +68,18 @@ def _retry_after(err) -> float:
     return 60.0
 
 
+def _malformed(err) -> bool:
+    """The model produced an invalid tool call (e.g. a tool name that isn't offered). Not the request's fault."""
+    text = str(err)
+    return getattr(err, "status_code", None) == 400 and ("tool_use_failed" in text or "tool call validation" in text)
+
+
+def _tool_reminder(tools) -> dict:
+    names = ", ".join(t["function"]["name"] for t in (tools or []) if t.get("function"))
+    return {"role": "system", "content": "Your last reply called a tool that does not exist. Call only these "
+                                         f"tools, with exactly these names: {names}. Or reply in plain text."}
+
+
 class LLM:
     def __init__(self):
         primary = os.getenv("LLM_PROVIDER", "gemini").lower()
@@ -126,7 +138,7 @@ class LLM:
             return client.chat.completions.create(model=b.model, messages=messages, tools=tools,
                                                   temperature=0.3, **b.extra)
         except APIStatusError as e:
-            if e.status_code == 400 and b.extra:  # parameter unsupported by this model: drop it and retry
+            if e.status_code == 400 and b.extra and not _malformed(e):  # parameter unsupported: drop it and retry
                 b.extra = {}
                 return client.chat.completions.create(model=b.model, messages=messages, tools=tools,
                                                       temperature=0.3)
@@ -159,8 +171,15 @@ class LLM:
                 except APIStatusError as e:
                     last_err = e
                     code = e.status_code
-                    malformed = code == 400 and ("tool_use_failed" in str(e) or "tool call validation" in str(e))
-                    if malformed:  # model produced a broken tool call: let another model answer this turn
+                    if _malformed(e):
+                        # The model called a tool that doesn't exist or sent broken arguments. Usually a one-off:
+                        # retry once with a reminder of the real tool names, then let another model answer.
+                        try:
+                            resp = self._call(b, messages + [_tool_reminder(tools)], tools, timeout)
+                            self.last = b
+                            return resp
+                        except Exception as e2:  # noqa: BLE001
+                            last_err = e2
                         b.benched_until = time.time() + 5
                         log.warning("%s:%s produced a malformed tool call, trying next", b.provider, b.model)
                         continue
