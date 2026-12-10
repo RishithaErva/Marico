@@ -1,5 +1,6 @@
 """Language -> speech locale / voice mapping for browser (Web Speech API), server TTS and Twilio."""
 import os
+import re
 
 LANGUAGES = {
     # name: (BCP-47 locale, Twilio <Say> voice, native-script note for the LLM)
@@ -110,3 +111,158 @@ def filler(language: str) -> str:
 def voice_kit(language: str) -> dict:
     lang = resolve(language)
     return {"fillers": FILLERS[lang], "backchannels": BACKCHANNELS[lang]}
+
+
+# Fixed lines for the few moments code speaks instead of the model (the model failed twice to answer).
+CALLBACK_OK = {
+    "Hindi": "ठीक है जी, मैं आपको {time} call करूँगी। धन्यवाद!", "English": "Sure, I'll call you back {time}. Thank you!",
+    "Marathi": "ठीक आहे जी, मी तुम्हाला नंतर call करते. धन्यवाद!", "Gujarati": "ઠીક છે જી, હું તમને પછી call કરીશ. આભાર!",
+    "Bengali": "ঠিক আছে, আমি আপনাকে পরে call করব। ধন্যবাদ!", "Assamese": "বাৰু, মই আপোনাক পিছত call কৰিম। ধন্যবাদ!",
+    "Odia": "ହଉ, ମୁଁ ଆପଣଙ୍କୁ ପରେ call କରିବି। ଧନ୍ୟବାଦ!", "Tamil": "சரி, நான் உங்களுக்கு பிறகு call பண்றேன். நன்றி!",
+    "Telugu": "సరే, నేను మీకు తర్వాత call చేస్తాను. ధన్యవాదాలు!", "Kannada": "ಸರಿ, ನಾನು ನಿಮಗೆ ನಂತರ call ಮಾಡುತ್ತೇನೆ. ಧನ್ಯವಾದಗಳು!",
+    "Malayalam": "ശരി, ഞാൻ നിങ്ങളെ പിന്നീട് call ചെയ്യാം. നന്ദി!",
+}
+PLACE_OR_CHANGE = {
+    "Hindi": "जी, बस एक बात पक्की कर लूँ: क्या मैं यह order place कर दूँ, या इसमें कुछ बदलना है?",
+    "English": "Just to be sure: shall I place this order, or would you like to change something?",
+    "Marathi": "फक्त खात्री करते: हा order place करू का, की काही बदलायचं आहे?",
+    "Gujarati": "ફક્ત ખાતરી કરી લઉં: આ order place કરું, કે કંઈ બદલવું છે?",
+    "Bengali": "একটু নিশ্চিত হয়ে নিই: অর্ডারটা place করব, নাকি কিছু বদলাতে চান?",
+    "Assamese": "অলপ নিশ্চিত হৈ লওঁ: অৰ্ডাৰটো place কৰিম নে, নে কিবা সলনি কৰিব বিচাৰে?",
+    "Odia": "ଟିକେ ନିଶ୍ଚିତ କରିନିଏ: ଏହି order place କରିବି, ନା କିଛି ବଦଳାଇବେ?",
+    "Tamil": "ஒரு முறை உறுதி செய்கிறேன்: இந்த order-ஐ place செய்யட்டுமா, அல்லது ஏதாவது மாற்ற வேண்டுமா?",
+    "Telugu": "ఒక్కసారి నిర్ధారించుకుంటాను: ఈ order place చేయనా, లేక ఏదైనా మార్చాలా?",
+    "Kannada": "ಒಮ್ಮೆ ಖಚಿತಪಡಿಸಿಕೊಳ್ಳುತ್ತೇನೆ: ಈ order place ಮಾಡಲೇ, ಅಥವಾ ಏನಾದರೂ ಬದಲಾಯಿಸಬೇಕೇ?",
+    "Malayalam": "ഒന്ന് ഉറപ്പാക്കട്ടെ: ഈ order place ചെയ്യട്ടെ, അതോ എന്തെങ്കിലും മാറ്റണോ?",
+}
+
+
+def line(table: dict, language: str, **kw) -> str:
+    return table[resolve(language)].format(**kw)
+
+STILL_THERE = {
+    "Hindi": "हेलो जी, क्या आप मुझे सुन पा रहे हैं?", "English": "Hello, can you hear me?",
+    "Marathi": "हॅलो, तुम्हाला माझा आवाज येतोय का?", "Gujarati": "હેલો, તમને મારો અવાજ સંભળાય છે?",
+    "Bengali": "হ্যালো, আপনি কি আমার কথা শুনতে পাচ্ছেন?", "Assamese": "হেল্ল', আপুনি মোৰ কথা শুনিব পাইছে নে?",
+    "Odia": "ହେଲୋ, ଆପଣ ମୋ କଥା ଶୁଣିପାରୁଛନ୍ତି କି?", "Tamil": "ஹலோ, நான் பேசுவது கேட்கிறதா?",
+    "Telugu": "హలో, నా మాట వినిపిస్తోందా?", "Kannada": "ಹಲೋ, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯಾ?",
+    "Malayalam": "ഹലോ, ഞാൻ പറയുന്നത് കേൾക്കാമോ?",
+}
+NO_REPLY_BYE = {
+    "Hindi": "लगता है आवाज़ नहीं आ रही। मैं आपको बाद में call करती हूँ। धन्यवाद!",
+    "English": "It seems the line isn't clear. I'll call you back later. Thank you!",
+    "Marathi": "आवाज येत नाहीये असं दिसतं. मी तुम्हाला नंतर call करते. धन्यवाद!",
+    "Gujarati": "લાગે છે અવાજ નથી આવતો. હું તમને પછી call કરીશ. આભાર!",
+    "Bengali": "মনে হচ্ছে আওয়াজ আসছে না। আমি আপনাকে পরে call করব। ধন্যবাদ!",
+    "Assamese": "মাত শুনা পোৱা নাই যেন লাগিছে। মই আপোনাক পিছত call কৰিম। ধন্যবাদ!",
+    "Odia": "ସ୍ୱର ଶୁଣାଯାଉନି ବୋଧେ। ମୁଁ ଆପଣଙ୍କୁ ପରେ call କରିବି। ଧନ୍ୟବାଦ!",
+    "Tamil": "குரல் கேட்கவில்லை போல. நான் பிறகு call பண்றேன். நன்றி!",
+    "Telugu": "వాయిస్ వినిపించడం లేదనిపిస్తోంది. నేను తర్వాత call చేస్తాను. ధన్యవాదాలు!",
+    "Kannada": "ಧ್ವನಿ ಕೇಳಿಸುತ್ತಿಲ್ಲ ಅನಿಸುತ್ತದೆ. ನಾನು ನಂತರ call ಮಾಡುತ್ತೇನೆ. ಧನ್ಯವಾದಗಳು!",
+    "Malayalam": "ശബ്ദം കേൾക്കുന്നില്ലെന്ന് തോന്നുന്നു. ഞാൻ പിന്നീട് call ചെയ്യാം. നന്ദി!",
+}
+
+
+# Pack sizes for the voice. Indian-language voices misread English units next to other numbers (Telugu read
+# "1 litre 10 pieces" as "okati ganta", "one hour"): say the unit in the language's own script and pause
+# before the next number ("1 లీటరు, 10 పీసులు"). Only the audio changes; the screen text stays as written.
+_UNITS = {  # litre, ml, kg, g
+    "Telugu": ("లీటర్లు", "మిల్లీలీటర్లు", "కిలో", "గ్రాములు"),
+    "Tamil": ("லிட்டர்", "மில்லி லிட்டர்", "கிலோ", "கிராம்"),
+    "Kannada": ("ಲೀಟರ್", "ಮಿಲಿ ಲೀಟರ್", "ಕಿಲೋ", "ಗ್ರಾಂ"),
+    "Malayalam": ("ലിറ്റർ", "മില്ലി ലിറ്റർ", "കിലോ", "ഗ്രാം"),
+    "Marathi": ("लिटर", "मिली लिटर", "किलो", "ग्रॅम"),
+    "Gujarati": ("લિટર", "મિલી લિટર", "કિલો", "ગ્રામ"),
+    "Bengali": ("লিটার", "মিলি লিটার", "কেজি", "গ্রাম"),
+    "Assamese": ("লিটাৰ", "মিলি লিটাৰ", "কেজি", "গ্ৰাম"),
+    "Odia": ("ଲିଟର", "ମିଲି ଲିଟର", "କିଲୋ", "ଗ୍ରାମ"),
+}
+_PACK = re.compile(r"(\d+(?:\.\d+)?)\s*(litres?|liters?|ltrs?|l|ml|kgs?|g|gm|grams?)(?![a-z])(?=(\s+\d)?)", re.I)
+
+
+_TE_NUM = {"1": "ఒక", "2": "రెండు", "3": "మూడు", "4": "నాలుగు", "5": "ఐదు", "10": "పది"}
+
+
+def for_speech(text: str, language: str) -> str:
+    language = resolve(language)
+    units = _UNITS.get(resolve(language))
+    if not units:  # Hindi and English voices read these well
+        return text
+    def unit(m):
+        u = m.group(2).lower()
+        word = units[1] if u == "ml" else units[2] if u.startswith("kg") else units[3] if u.startswith("g") else units[0]
+        n = m.group(1)
+        if language == "Telugu" and n in _TE_NUM:  # the Telugu voice reads a bare "1" here as "1½" or "1 hour"
+            n, word = _TE_NUM[n], ("లీటరు" if n == "1" and word == "లీటర్లు" else word)
+        return f"{n} {word}" + ("," if m.group(3) else "")
+    return _PACK.sub(unit, text)
+
+
+# The Indian scripts share one Unicode layout (same letter, same offset in each block), so a letter the model
+# wrote in the wrong script ("ನಮస్తే ਜੀ" in a Kannada reply: Telugu and Gurmukhi letters) maps exactly onto the
+# right one. Hindi is left alone.
+_BLOCK = {"Marathi": 0x0900, "Bengali": 0x0980, "Assamese": 0x0980, "Gujarati": 0x0A80, "Odia": 0x0B00,
+          "Tamil": 0x0B80, "Telugu": 0x0C00, "Kannada": 0x0C80, "Malayalam": 0x0D00}
+
+
+def fix_script(text: str, language: str) -> str:
+    base = _BLOCK.get(resolve(language))
+    if not base or not text:
+        return text
+    import unicodedata
+    # Urdu/Arabic-script words ("ಒಂದು چھوٹا suggestion"): none of these languages uses that script
+    text = re.sub(r"\s*[\u0600-\u06FF\u0750-\u077F]+", "", text)
+    out = []
+    for ch in text:
+        c = ord(ch)
+        if 0x0900 <= c <= 0x0D7F and not base <= c < base + 0x80 and c not in (0x0964, 0x0965):  # keep the danda
+            t = chr(base + (c & 0x7F))
+            out.append(t if unicodedata.name(t, "") else ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+# "Can we talk for two minutes?" said naturally (the model wrote "ఇద్దరు నిమిషాలు", "two PEOPLE minutes", in Telugu).
+TWO_MINUTES = {
+    "English": "Do you have two minutes to talk now?", "Telugu": "ఇప్పుడు రెండు నిమిషాలు మాట్లాడగలరా?",
+    "Tamil": "இப்போ ரெண்டு நிமிஷம் பேசலாமா?", "Kannada": "ಈಗ ಎರಡು ನಿಮಿಷ ಮಾತಾಡಬಹುದಾ?",
+    "Malayalam": "ഇപ്പോൾ രണ്ട് മിനിറ്റ് സംസാരിക്കാമോ?", "Marathi": "आता दोन मिनिटं बोलू शकतो का?",
+    "Gujarati": "અત્યારે બે મિનિટ વાત કરી શકીએ?", "Bengali": "এখন দুই মিনিট কথা বলা যাবে?",
+    "Assamese": "এতিয়া দুমিনিট কথা পাতিব পাৰিমনে?", "Odia": "ଏବେ ଦୁଇ ମିନିଟ୍ କଥା ହୋଇପାରିବା କି?",
+}
+
+
+# Extra guidance for each language (not Hindi). In live tests the model slipped into Hindi when the language shares
+# or resembles Hindi: Marathi came out as Hindi ("मैं Marico से बोल रही हूँ"), Odia used "କ୍ଯା" (kya), and Assamese
+# said "আজি" (today) for an order weeks old. Each gets its own word for "last time" and a short example.
+_EXTRA = {
+    "Marathi": "speak MARATHI, not Hindi: मी / आहे / तुम्ही / केले / किती / पाठवू, never मैं / है / आप / किया / कितना / "
+               "भेजूँ. \"last time\" = मागच्या वेळी. Example: 'नमस्कार Patel ji! मी Marico कडून बोलत आहे.' / 'मागच्या वेळी "
+               "तुम्ही Parachute 500 ml चे 12 pieces घेतले होते. या वेळी किती पाठवू?'",
+    "Telugu": "\"last time\" = గతసారి",
+    "Tamil": "\"last time\" = போன தடவை",
+    "Kannada": "\"last time\" = ಹಿಂದಿನ ಸಲ",
+    "Malayalam": "\"last time\" = കഴിഞ്ഞ തവണ",
+    "Gujarati": "\"last time\" = ગયા વખતે",
+    "Bengali": "\"last time\" = গতবার",
+    "Assamese": "\"last time\" = আগৰ বাৰ (আজি means today: only for an order placed today)",
+    "Odia": "\"last time\" = ଗତଥର; ask 'ମୁଁ order place କରିଦେବି କି?'",
+}
+
+
+def language_guide(language: str) -> str:
+    """The prompt's language line: script, plus (not for Hindi) vocabulary rules for this language."""
+    lang = resolve(language)
+    hint = script_hint(lang)
+    if lang in _EXTRA:
+        hint += f"; {_EXTRA[lang]}; never use Hindi words (क्या / kya, है, मैं, आप) written in {lang} letters"
+    return hint
+
+
+def fix_marathi(text: str, language: str) -> str:
+    """Hindi words the model still slips into Marathi (same script), seen in live tests: "एक बार", "क्या मी ...?"."""
+    if resolve(language) != "Marathi" or not text:
+        return text
+    text = text.replace("एक बार", "एकदा")
+    return re.sub(r"(^|[\s.,!?।])क्या\s+", r"\1", text)

@@ -125,6 +125,12 @@ def retailers():
     store.refresh_do_not_call()
     with store.planning_snapshot():
         prios = {r.retailer_id: call_priority(store, r) for r in store.retailers.values()}
+    today = {}  # what happened on today's calls (latest call per shop): the plan updates as you work through it
+    for c in db.query("SELECT c.retailer_id, c.outcome, c.order_id, o.order_value_inr FROM calls c "
+                      "LEFT JOIN orders o USING (order_id) WHERE c.started_at >= ? AND c.ended_at IS NOT NULL "
+                      "ORDER BY c.started_at", (dt.date.today().isoformat(),)):
+        today[c["retailer_id"]] = {"outcome": c["outcome"], "order_id": c["order_id"],
+                                   "order_value": c["order_value_inr"]}
     callbacks = {}
     for cb in db.open_callbacks():  # soonest first: keep each shop's earliest
         callbacks.setdefault(cb["retailer_id"], cb["due_at"])
@@ -136,7 +142,7 @@ def retailers():
                     "calling_window": r.calling_window, "do_not_call": r.do_not_call,
                     "decision": p["decision"], "reason": p["reason"], "priority_score": p["priority_score"],
                     "due_ratio": p["due_ratio"], "expected_order_value": p["expected_order_value"],
-                    "callback_at": callbacks.get(r.retailer_id)})
+                    "callback_at": callbacks.get(r.retailer_id), "today": today.get(r.retailer_id)})
     return out
 
 
@@ -160,11 +166,18 @@ def retailer_preview(retailer_id: str):
         raise HTTPException(404)
     recs = replenishment(store, r)
     xs = cross_sell(store, r, exclude={x.sku_id for x in recs})
-    last = sorted(store.history.get(r.retailer_id, []), key=lambda h: h.days_since)[:3]
+    hist = sorted(store.history.get(r.retailer_id, []), key=lambda h: h.days_since)
+    # The latest order placed on our own calls comes first, then the historical purchases.
+    placed = [{"product": x["product"], "qty": x["quantity_units"],
+               "days": (dt.date.today() - dt.date.fromisoformat(x["created_at"][:10])).days}
+              for x in db.query("SELECT l.product, l.quantity_units, o.created_at FROM order_lines l JOIN orders o "
+                                "USING (order_id) WHERE o.order_id = (SELECT order_id FROM orders WHERE retailer_id = ? "
+                                "ORDER BY created_at DESC LIMIT 1) ORDER BY l.sku_id", (r.retailer_id,))]
     return {"suggest": [{"product": x.label, "qty": x.suggested_qty, "stock": x.available_stock,
                          "status": x.stock_status} for x in recs],
             "cross_sell": {"product": xs.label, "qty": xs.suggested_qty, "why": xs.reason} if xs else None,
-            "last": [{"product": store.products[h.sku_id].label, "qty": h.last_qty, "days": h.days_since} for h in last],
+            "last": (placed + [{"product": store.products[h.sku_id].label, "qty": h.last_qty, "days": h.days_since}
+                               for h in hist])[:3],
             "cycle_days": r.purchase_frequency_days, "typical_order_value": r.typical_order_value}
 
 
@@ -242,14 +255,18 @@ class SayReq(BaseModel):
     interrupted: bool = False  # the retailer spoke over the agent (barge-in)
 
 
-AI_DOWN = ("The AI service is unavailable right now (free-tier quota used up or provider overloaded). "
-           "Add a GROQ_API_KEY to .env as a backup and restart, or try again later.")
+def _ai_down_message() -> str:
+    missing = [k for k in ("GROQ_API_KEY", "GEMINI_API_KEY") if not os.getenv(k)]
+    tip = (f"Add {missing[0]} to .env as a backup and restart, or wait a minute and press Enter to resend."
+           if missing else "Both providers hit their free-tier limit at once: wait about a minute, then press "
+                           "Enter to resend (your line is kept).")
+    return f"The AI service is busy right now (free-tier rate limit). {tip}"
 
 
 def _ai_error(e: Exception) -> HTTPException:
     logging.getLogger("server").error("LLM failure: %s", str(e)[:300])
     quota = "quota" in str(e).lower() or "429" in str(e)
-    return HTTPException(503, AI_DOWN if quota else f"AI service error: {str(e)[:200]}")
+    return HTTPException(503, _ai_down_message() if quota else f"AI service error: {str(e)[:200]}")
 
 
 @app.post("/api/calls")
@@ -275,6 +292,14 @@ def say(call_id: str, req: SayReq):
             del a.s.messages[n_msgs:]
             del a.s.transcript[n_tr:]
             raise _ai_error(e)
+    return {"reply": text, **session_state(a)}
+
+
+@app.post("/api/calls/{call_id}/silence")
+def no_reply(call_id: str):
+    """The browser saw no reply for a while: ask "can you hear me?", and on the second time end the call."""
+    with call_turn(call_id) as a:
+        text = a.no_reply()
     return {"reply": text, **session_state(a)}
 
 
@@ -323,7 +348,7 @@ async def tts(text: str, language: str = "Hindi"):
     the page falls back to browser speech on error."""
     import edge_tts
 
-    text = text.strip()[:1500]
+    text = languages.for_speech(text.strip()[:1500], language)
     if not text:
         raise HTTPException(400, "empty text")
     key = (text, languages.resolve(language))
@@ -368,7 +393,7 @@ def twiml(agent: Agent, text: str) -> Response:
     voice = languages.twilio_voice(s.language)
     loc = languages.locale(s.language)
     say_lang = "-".join(voice.split(".")[-1].split("-")[:2])  # the voice's own language (Assamese is read by bn-IN)
-    say = f'<Say voice="{voice}" language="{say_lang}">{escape(text)}</Say>' if text else ""
+    say = f'<Say voice="{voice}" language="{say_lang}">{escape(languages.for_speech(text, s.language))}</Say>' if text else ""
     if s.ended:
         transfer = os.getenv("HUMAN_TRANSFER_NUMBER")
         if s.outcome == "escalated" and transfer:
@@ -398,17 +423,7 @@ async def twilio_voice(request: Request):
 def twilio_gather(call_id: str, SpeechResult: str = Form(""), Confidence: Optional[float] = Form(None)):
     silent = not SpeechResult.strip()
     with call_turn(call_id) as a:
-        if silent:
-            a.s.__dict__.setdefault("_silences", 0)
-            a.s._silences += 1
-            if a.s._silences >= 3:
-                a.tools.run("end_call", {"outcome": "callback_scheduled", "summary": "No response from retailer"})
-                a.tools.run("schedule_callback", {"when": "next calling window", "reason": "no response on call"})
-                return twiml(a, "")
-            text = a.reply("(no response - the retailer is silent)")
-        else:
-            a.s.__dict__["_silences"] = 0
-            text = a.reply(SpeechResult, Confidence)
+        text = a.no_reply() if silent else a.reply(SpeechResult, Confidence)
     return twiml(a, text)
 
 

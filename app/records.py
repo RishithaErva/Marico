@@ -38,6 +38,16 @@ def orders_csv() -> str:
     return out.getvalue()
 
 
+def last_order(retailer_id: str) -> tuple:
+    """The shop's latest confirmed order placed through this system: (created_at, {sku_id: quantity})."""
+    row = db.query("SELECT order_id, created_at FROM orders WHERE retailer_id = ? ORDER BY created_at DESC LIMIT 1",
+                   (retailer_id,))
+    if not row:
+        return "", {}
+    lines = db.query("SELECT sku_id, quantity_units FROM order_lines WHERE order_id = ?", (row[0]["order_id"],))
+    return row[0]["created_at"], {r["sku_id"]: r["quantity_units"] for r in lines}
+
+
 def last_contact(retailer_id: str, exclude_call: str = "") -> dict:
     """What a human rep would remember about this shop: how the last call went, and anything still open
     (a callback they asked for, a complaint not yet resolved). Kept tiny: it goes into the model's context."""

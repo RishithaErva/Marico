@@ -5,6 +5,7 @@ consistent across calls. The LLM only *phrases* them.
 """
 from __future__ import annotations
 
+import datetime as dt
 import math
 from dataclasses import asdict, dataclass
 from typing import List, Optional
@@ -154,17 +155,38 @@ def _pitch(store: DataStore, r: Retailer, p: Product, flag: str, own) -> str:
 
 
 # ---- call planning --------------------------------------------------------------
+def _system_order(retailer_id: str):
+    """(days ago, {sku: qty}) of the shop's latest order placed through this system, or (None, {}).
+    The workbook history stops at its data date; orders taken on our calls are newer and count too."""
+    try:
+        from . import records
+        at, lines = records.last_order(retailer_id)
+        if not at:
+            return None, {}
+        return max(0, (dt.datetime.now() - dt.datetime.fromisoformat(at)).days), lines
+    except Exception:  # no database (e.g. offline analysis): plan from the workbook alone
+        return None, {}
+
+
 def call_priority(store: DataStore, r: Retailer) -> dict:
     """Should we call this retailer today, and how important is the call?"""
     hist = store.history.get(r.retailer_id, [])
     days_since_any = min((h.days_since for h in hist), default=999)
+    placed_days, placed = _system_order(r.retailer_id)
+    if placed_days is not None:
+        days_since_any = min(days_since_any, placed_days)
     due_ratio = days_since_any / max(1, r.purchase_frequency_days)
     recs = replenishment(store, r)
     expected_value = sum(x.suggested_qty * x.unit_price for x in recs)
+    ordered = "today" if placed_days == 0 else f"{placed_days} days ago"
     if r.do_not_call:
         decision, why = "skip", "Do-not-call flag"
     elif due_ratio >= 0.8:
         decision, why = "call", f"{days_since_any} days since last order vs {r.purchase_frequency_days}-day cycle"
+    elif placed_days is not None and placed_days == days_since_any:
+        # They ordered with us recently: no "probably run out" call on top of that.
+        left = max(0, round(0.8 * r.purchase_frequency_days) - placed_days)
+        decision, why = "wait", f"ordered {ordered} on our call; next order due in about {left} days"
     elif any((x.est_units_left or 0) == 0 for x in recs):
         decision, why = "call", "a product they buy regularly has probably run out (estimated from past orders)"
     else:

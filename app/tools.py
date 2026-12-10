@@ -126,12 +126,27 @@ class ToolRunner:
         self.s.cross_sell_offered = xs.sku_id if xs else None
         P = self.store.products
         memory = records.last_contact(r.retailer_id, exclude_call=self.s.call_id)
+        # An order placed through this system is newer than the workbook's history: it is "last time".
+        placed_at, placed = records.last_order(r.retailer_id)
+        recent = {}
+        if placed:
+            try:
+                ago = max(0, (dt.datetime.now() - dt.datetime.fromisoformat(placed_at)).days)
+            except ValueError:
+                ago = 0
+            when = "today" if ago == 0 else f"{ago} days ago"
+            recent = {"when": when, "items": [f"{P[sku].label}: {q} pieces" for sku, q in placed.items() if sku in P]}
+            hist = [h for h in hist if h.sku_id not in placed]
         return {  # compact on purpose: this stays in the conversation for the rest of the call
             **({"previous_contact": memory} if memory else {}),
+            # The newest order of all (taken on our own call): this is what "last time" means.
+            **({"last_order_with_us": recent} if recent else {}),
             "shop": {"cycle_days": r.purchase_frequency_days, "typical_order_rs": r.typical_order_value,
                      "preferred_brands": r.preferred_brands},
-            "past_purchases": [f"{h.sku_id} {P[h.sku_id].label}: bought {h.last_qty} last time, {h.days_since} days "
-                               f"ago, ~{h.avg_monthly_qty}/month" for h in hist],
+            # With a newer order on our call these are older: don't let the model call them "last time".
+            ("older_purchases" if recent else "past_purchases"): [
+                f"{h.sku_id} {P[h.sku_id].label}: bought {h.last_qty} {'earlier' if recent else 'last time'}, "
+                f"{h.days_since} days ago, ~{h.avg_monthly_qty}/month" for h in hist],
             # Products only, no quantities: a rep asks "would you like to try X?", then "how many?". The shop decides.
             "suggest_today": [{"sku_id": x.sku_id, "product": x.label, "why": x.reason}
                               for x in recs if x.available_stock > 0],
@@ -152,8 +167,11 @@ class ToolRunner:
         return {"ok": True, **self.retailer_context(),
                 "say_next": "Start with 'ji' + how you address them. If previous_contact shows something open (a "
                             "callback they asked for, a complaint), acknowledge it in a few words first. Then personalise "
-                            "(required): what they bought last time, 1-2 past_purchases with real quantities (the brand "
-                            "they just mentioned, if any). Then ask how much they'd like to order this time. "
+                            "(required): what they bought last time. If last_order_with_us is present, it IS last time: say its "
+                            "items with quantities and when (Hindi, today: 'आज ही आपने Set Wet Deodorant 150 ml के 109 pieces "
+                            "order किए थे।'), not older_purchases; if it was today, ask if they need anything more. "
+                            "Otherwise use 1-2 past_purchases with real "
+                            "quantities (the brand they just mentioned, if any). Then ask how much they'd like to order this time. "
                             "Max 2 short sentences + the question."}
 
     def _need_identity(self) -> Optional[dict]:
@@ -211,7 +229,7 @@ class ToolRunner:
         agent_lines = [t["text"] for t in self.s.transcript if t["role"] == "agent"]
         proposed = bool(agent_lines) and bool(re.search(r"\d", agent_lines[-1]))  # agent's last line suggested quantities
         accepted = proposed and is_affirmative(self._retailer_said(1))
-        if self.s.transcript and not mentions_quantity(recent) and not accepted \
+        if self.s.transcript and not mentions_quantity(recent, self.s.language) and not accepted \
                 and self.s.order.get(p.sku_id) != qty:
             return {"ok": False, "error": "The retailer has not stated a quantity (e.g. 'thoda zyada', 'a few more'). "
                     "NOT added. Ask them for the exact number of pieces/packs."}
@@ -283,7 +301,7 @@ class ToolRunner:
                     "yes/no). Do not answer for them; wait for their reply."}
         complaint_pending = self.s.transcript and sounds_like_complaint(last) \
             and not any(e["type"] == "complaint" for e in self.s.events)
-        if complaint_pending and not (mentions_quantity(last) and matching_skus(last, self.store.products)):
+        if complaint_pending and not (mentions_quantity(last, self.s.language) and matching_skus(last, self.store.products)):
             return {"ok": False, "error": "The retailer is complaining about a PREVIOUS order, not ordering now. "
                     "NOTHING was changed. Apologise, call log_complaint with the details, give the ticket id, "
                     "then gently ask if they want to order anything today."}
@@ -349,6 +367,7 @@ class ToolRunner:
             return {"ok": False, "error": "Order is empty."}
         last = self._retailer_said(1)
         if self.s.transcript and not is_affirmative(last):
+            self.s.confirm_refused = True  # the agent must now ask clearly, not sign off (checked in agent._turn)
             return {"ok": False, "error": f"The retailer's last words ('{last}') are not a clear yes to the summary. "
                     "Order NOT placed. Ask clearly: shall I place this order?"}
         if self.s.readback_version != self.s.order_version:
@@ -440,6 +459,14 @@ class ToolRunner:
             return {"ok": True, "note": "call already ended"}
         if outcome == "order_placed" and not self.s.confirmed_order_id:
             return {"ok": False, "error": "No order has been confirmed. Use another outcome or finish the order."}
+        # Don't let the agent hang up on a draft order without asking once whether to place or drop it.
+        # A retailer hang-up ("(hung up)") always ends the call.
+        hung_up = bool(self.s.transcript) and self.s.transcript[-1].get("text") == "(hung up)"
+        if outcome in ("no_order", "complaint_logged") and self.s.order and not self.s.confirmed_order_id \
+                and not hung_up and not getattr(self.s, "asked_drop_order", False):
+            self.s.asked_drop_order = True
+            return {"ok": False, "error": "There is an unconfirmed order. Don't end yet: ask clearly whether to place "
+                    "this order or cancel it. If they say cancel, end_call(no_order)."}
         self.s.ended, self.s.outcome = True, outcome
         db.release_holds(self.s.call_id)  # unconfirmed items go back to the shared stock
         if any(t["role"] == "retailer" and t["text"] != "(hung up)" for t in self.s.transcript):

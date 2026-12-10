@@ -27,7 +27,7 @@ cannot place an order the business rules don't allow.
 
 **Tested against the workbook's call scenarios:** all 19 `Call_Scenarios` (CS01–CS19) are automated
 as scripted conversations against the live agent (`scripts/run_scenarios.py`), and all 19 pass.
-Twenty-three offline rule tests cover the hard limits without any AI model involved, and a concurrency test
+Thirty offline rule tests cover the hard limits without any AI model involved, and a concurrency test
 runs several server processes against one database (2, 5 and 10 tested) to show stock is never oversold.
 
 ---
@@ -68,12 +68,12 @@ runs several server processes against one database (2, 5 and 10 tested) to show 
 | Voice channel | Browser call simulator (FastAPI web app); Twilio phone calls (webhooks written, need a trial account) | Reliable live demo; consent-based real calls on verified numbers only | Indian telephony provider with DLT-registered caller ID, SIP trunking, call recording |
 | Speech-to-text | Chrome Web Speech API (browser); Twilio speech recognition (phone), both with Indian locales, including as-IN for Assamese | Free, supports hi-IN, ta-IN, te-IN and others | Streaming STT tuned for Indian languages and code-mixed speech, with a custom vocabulary of brand and SKU names |
 | Text-to-speech | Microsoft neural voices via `edge-tts`, streamed sentence by sentence; Google voices on Twilio. Assamese and Odia: Azure Speech's native voices when a key is set (free tier); otherwise Assamese is read by the Bengali voice (same alphabet) and Odia shops are called in Hindi | Natural Hindi and regional voices regardless of the viewer's browser | Licensed neural TTS with a consistent brand voice per language |
-| Language model | Groq (`gpt-oss-120b`, about 0.5–1 s per request) as primary, Gemini Flash-Lite as backup, with automatic failover across models and providers mid-call | Fast enough for conversation; reliable tool calling; zero cost for the prototype | Contracted enterprise LLM with an SLA, prompt caching, and a smaller fine-tuned model for routine turns |
+| Language model | Google Gemini Flash / Flash-Lite or Groq (`gpt-oss-120b`), whichever `LLM_PROVIDER` names; the other is the automatic backup, with failover across models and providers mid-call (about 1–2 s per turn) | Fast enough for conversation; reliable tool calling; zero cost for the prototype | Contracted enterprise LLM with an SLA, prompt caching, and a smaller fine-tuned model for routine turns |
 | Conversation logic | System prompt + 12 tools + code guardrails; tone modelled on a real field rep's call (greeting from Marico, last purchase, "एक छोटा suggestion", one-line read-back); copes with blunt or rude retailers | Keeps the model honest; every action is auditable | Same pattern, plus evaluation harness and A/B testing of prompts |
 | Recommendation engine | Deterministic rules in `app/recommender.py` | Explainable, testable, consistent | Rules + demand forecasting model per outlet-SKU |
 | Data integration | SQLite database (`data/marico.db`) seeded from the Excel workbook. Stock is **held** while a call takes the order and **allocated** in one locked transaction at confirmation; live call state is saved after every turn. Any number of server processes can share it (tested with 2, 5 and 10 at once) | Real SQL tables and constraints with zero setup; queryable with any SQL tool | Postgres (same schema) behind APIs to DMS (distributor stock), OMS (orders), CRM (tasks), consent / DND registry |
-| Outputs | SQL tables `orders`, `order_lines`, `tasks`, `calls` (with transcript); CSV export | Easy to query, report on and import |
-| Scheduling | Call-back reminders: "shaam 5 baje call karna" becomes a task due today 17:00; the console pops it up when due and moves the shop to the top | Retailers who are busy get called back when they asked | Dialler that places call-backs automatically within calling hours | Events on a message queue into OMS / CRM / data warehouse |
+| Outputs | SQL tables `orders`, `order_lines`, `tasks`, `calls` (with transcript); CSV export | Easy to query, report on and import | Events on a message queue into OMS / CRM / data warehouse |
+| Scheduling | Call-back reminders: "shaam 5 baje call karna" becomes a task due today 17:00; the console pops it up when due and moves the shop to the top | Retailers who are busy get called back when they asked | Dialler that places call-backs automatically within calling hours |
 
 ### 2.3 Guardrails enforced in code
 
@@ -135,7 +135,7 @@ in the data: 40% of retailers prefer 17:00–19:00, 29% 12:00–14:00, 19% 15:00
    retailer-specific context of about 1,500 tokens instead of the whole catalogue; a small, cheap
    model for routine turns and a larger one for complaints and edge cases; provisioned throughput
    with at least two providers.
-6. **Region-wise rollout** in waves of increasing size, for example 1,000 → 25,000 → 1,00,000 →
+6. **Region-wise rollout** in waves of increasing size after the pilot (about 2,000 outlets), for example 25,000 → 1,00,000 → 2,50,000 →
    5,00,000 outlets. Each wave adds languages and distributors and only proceeds if conversion,
    error rate and complaint rate stay within agreed thresholds.
 7. **Observability:** a live dashboard of calls, conversion, average order value, failovers,
@@ -155,6 +155,9 @@ Each day every retailer is scored:
 - **Due ratio** = days since the retailer's most recent order ÷ their purchase cycle
   (`Purchase_Frequency_Days`).
 - **Call** if the due ratio is at least 0.8, or if any regular SKU is estimated to be sold out.
+- Orders taken by the agent count too: a shop that ordered on our call today is **not** due again
+  ("ordered today on our call; next order due in about N days"), and on the next call the agent's
+  "last time" is that order, not the older workbook history.
 - **Skip** if `Do_Not_Call_Flag` is Yes (R001, R025, R082), or if the retailer asks during a call
   not to be called again.
 - **Wait** otherwise.
@@ -260,8 +263,8 @@ Numbers marked *assumption* must be confirmed in a controlled pilot (see 4.2). N
 
 | Phase | Timeline (indicative) | Scope |
 |---|---|---|
-| **0. Prototype** (this submission) | Done | End-to-end agent, guardrails, recommendations, 10 languages, browser + Twilio channels, multi-server concurrency, call-back reminders, scenario test suite |
-| **1. Pilot-ready** | 6–8 weeks | Indian telephony with registered caller IDs; integrate the distributor DMS (live stock), OMS (orders) and CRM (tasks); consent and DND checks; call recording with disclosure; streaming voice pipeline under 1 second; Odia and Assamese voice support; human QA console |
+| **0. Prototype** (this submission) | Done | End-to-end agent, guardrails, recommendations, 11 languages, browser call console (Twilio phone webhooks written, live calls planned), multi-server concurrency, call-back reminders, scenario test suite |
+| **1. Pilot-ready** | 6–8 weeks | Indian telephony with registered caller IDs; integrate the distributor DMS (live stock), OMS (orders) and CRM (tasks); consent and DND checks; call recording with disclosure; streaming voice pipeline under 1 second; licensed Odia and Assamese speech recognition; human QA console |
 | **2. Pilot** | 8 weeks | Controlled A/B test (section 4.2); weekly prompt and rule tuning from transcripts; train STT vocabulary on real calls |
 | **3. Scale-up** | 3–6 months | Region-wise waves to 5 lakh outlets a day; peak-window load balancing; second AI provider for resilience; cost optimisation |
 | **4. Intelligence** | Ongoing | Demand-forecasting model per outlet-SKU replaces the rule of thumb; schemes and credit limits from the sales system (never invented by the AI); WhatsApp follow-up with order summary; inbound ordering on the same agent; salesperson co-pilot mode |
@@ -293,8 +296,9 @@ Numbers marked *assumption* must be confirmed in a controlled pilot (see 4.2). N
 - No box, carton or case conversions are provided, so the agent always asks how many pieces a "box"
   means (scenario CS07). "Darjan" or "dozen" is treated as 12.
 - Saffola Gold quantities in litres are read as 1-litre packs, per the README unit rule.
-- Odia and Assamese (10% of retailers) have no reliable free speech support; the agent greets in
-  Hindi and offers English. Production needs a vendor that supports both.
+- Odia and Assamese (10% of retailers) have no free browser voices. With an Azure Speech key (free
+  tier) the agent speaks both natively; without it, Assamese is read by the Bengali voice and Odia
+  shops are called in Hindi with English offered. Production needs a vendor that also recognises both well.
 - Confirmed orders reduce stock in the SQLite database to simulate allocation; `scripts/reset_db.py`
   restores the workbook values.
 - The prototype uses free AI tiers, which have daily and per-minute quotas and occasional overload

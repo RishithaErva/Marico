@@ -28,7 +28,9 @@ PROVIDERS = {
     # Lite models answer in ~1-2s with good tool calling and no "thinking" delay: right for voice.
     # Each Gemini model has its own free daily quota, so several models = more headroom.
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY",
-               "gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-flash-lite-latest"),
+               # fastest first (measured 2026-12-10: 3.5-flash-lite / flash-lite-latest ~0.4-1 s; 3.1-flash-lite
+               # 3.5 s and sometimes > 8 s; 3-flash-preview is often over its free quota)
+               "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.1-flash-lite,gemini-3-flash-preview"),
     # ~0.5s per call on Groq; gpt-oss-120b is the strongest at tool calling, the others are backups.
     "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"),
     "openai": (None, "OPENAI_API_KEY", "gpt-4.1-mini"),
@@ -172,10 +174,11 @@ class LLM:
                     b.benched_until = time.time() + 15
                     log.warning("%s:%s %s, trying next", b.provider, b.model, type(e).__name__)
             time.sleep(1)
-        # Everything is briefly rate-limited (per-minute token caps): wait for the soonest one rather than fail.
+        # Everything is briefly rate-limited (per-minute caps; Gemini's free tier often asks for 20-40 s):
+        # wait for the soonest model rather than fail the turn. The caller hears a filler meanwhile.
         soonest = min(self.backends, key=lambda b: b.benched_until)
         wait = soonest.benched_until - time.time()
-        if 0 < wait <= 8:
+        if 0 < wait <= float(os.getenv("LLM_MAX_WAIT", "30")):
             log.warning("all models briefly limited; waiting %.1fs for %s:%s", wait, soonest.provider, soonest.model)
             time.sleep(wait + 0.2)
             try:

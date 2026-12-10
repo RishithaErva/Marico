@@ -292,7 +292,7 @@ def reserve_stock(distributor_id: str, lines: List[tuple], call_id: str = "") ->
 
 
 # Live call sessions --------------------------------------------------------------------------------
-ACTIVE_MINUTES = 30  # a call with no activity for this long no longer blocks a new call to the same shop
+ACTIVE_MINUTES = 5  # a call with no activity for this long no longer blocks a new call to the same shop
 
 
 class Busy(Exception):

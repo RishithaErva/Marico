@@ -51,6 +51,8 @@ def order_call(db_path, retailer_id, barrier, out):
         t.run("get_order_summary", {})
         c = t.run("confirm_order", {"retailer_confirmation": "haan confirm"})
         placed = c.get("order_id") if c.get("ok") else None
+    if not placed:
+        s.transcript.append({"role": "retailer", "text": "(hung up)"})
     t.run("end_call", {"outcome": "order_placed" if placed else "no_order", "summary": ""})
     out.put((os.getpid(), retailer_id, placed, r.get("error", "")[:90]))
 
@@ -141,6 +143,7 @@ def main():
     rb = b.run("set_order_item", {"sku_id": SKU, "quantity_units": 5})
     check(not rb["ok"] and rb.get("available_units") == 3, f"B: refused, offered the 3 that are free -> {rb['error'][:80]}...")
     check("Sharma" not in rb["error"] and store.retailer(shops[0]).name not in rb["error"], "B is never told which shop holds it")
+    a_s.transcript.append({"role": "retailer", "text": "(hung up)"})  # as the server records a hang-up
     a.run("end_call", {"outcome": "no_order", "summary": ""})
     check(b.run("set_order_item", {"sku_id": SKU, "quantity_units": 5})["ok"], "A hung up without ordering: B now gets 5")
 
